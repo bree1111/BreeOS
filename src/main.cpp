@@ -16,6 +16,7 @@
 #include <esp_sntp.h>
 #include <sys/time.h>
 #include <WebServer.h>
+#include <HTTPClient.h>
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
@@ -88,6 +89,45 @@ void pollSync() {
   }
 }
 
+// ---------- screenshot ----------
+void saveShot() {
+  auto& d = M5Cardputer.Display;
+  bool ok = false;
+  if (sdOk) {
+    SD.mkdir("/screenshots");
+    String path;
+    if (clockSet()) path = "/screenshots/shot_" + stamp("%y%m%d_%H%M%S") + ".bmp";
+    for (int i = 1; !path.length() || SD.exists(path); i++) path = "/screenshots/shot" + String(i) + ".bmp";
+    File f = SD.open(path, FILE_WRITE);
+    if (f) {
+      uint8_t h[54] = {'B', 'M'};
+      auto put = [&](int at, uint32_t v) { memcpy(h + at, &v, 4); };
+      put(2, 54 + 720 * 135); put(10, 54); put(14, 40); put(18, 240); put(22, 135);
+      h[26] = 1; h[28] = 24;
+      ok = f.write(h, 54) == 54;
+      uint8_t row[720];
+      for (int y = 134; y >= 0 && ok; y--) {   // BMP rows go bottom to top
+        for (int x = 0; x < 240; x++) {
+          uint16_t c = cv.readPixel(x, y);
+          row[x * 3] = (c & 0x1F) << 3;
+          row[x * 3 + 1] = ((c >> 5) & 0x3F) << 2;
+          row[x * 3 + 2] = (c >> 11) << 3;
+        }
+        ok = f.write(row, 720) == 720;
+      }
+      f.close();
+    }
+  }
+  // banner goes straight to the display, so the screen underneath is unchanged
+  d.fillRoundRect(60, 52, 120, 30, 8, ok ? 0x07E0 : 0xF800);
+  d.setTextSize(1);
+  d.setTextColor(0x0000);
+  d.setCursor(ok ? 72 : 69, 63);
+  d.print(ok ? "Screenshot saved" : "Screenshot failed");
+  delay(600);
+  cv.pushSprite(0, 0);
+}
+
 // ---------- input ----------
 struct Key { char c = 0; bool enter = false, del = false, esc = false, up = false, down = false, left = false, right = false; bool tab = false; };
 
@@ -97,6 +137,7 @@ std::vector<Key> readKeys(bool typing) {
   std::vector<Key> out;
   M5Cardputer.update();
   pollSync();
+  if (M5Cardputer.BtnA.wasClicked()) saveShot();
   // screen off after 60 s without a key press; the key that wakes it does nothing else
   static uint32_t lastKey = 0;
   static bool asleep = false;
@@ -592,7 +633,7 @@ bool allowed() {
 void page() {
   if (!allowed()) return;
   String h = "<meta name=viewport content='width=device-width'><body style='font-family:sans-serif;background:#0e0e1c;color:#fff'><h1>BreeOS</h1>";
-  for (const char* dir : {"/rec", "/notes"}) {
+  for (const char* dir : {"/rec", "/notes", "/screenshots"}) {
     h += String("<h3>") + dir + "</h3>";
     for (auto& it : scan(dir, false)) {
       String n = it.path.substring(it.path.lastIndexOf('/') + 1), u = it.path;
@@ -605,7 +646,7 @@ void page() {
 void download() {
   if (!allowed()) return;
   String path = server.arg("f");
-  if ((!path.startsWith("/rec/") && !path.startsWith("/notes/")) || path.indexOf("..") >= 0) return server.send(403);
+  if ((!path.startsWith("/rec/") && !path.startsWith("/notes/") && !path.startsWith("/screenshots/")) || path.indexOf("..") >= 0) return server.send(403);
   File f = SD.open(path);
   if (!f) return server.send(404);
   server.sendHeader("Content-Disposition", "attachment; filename=\"" + path.substring(path.lastIndexOf('/') + 1) + "\"");
@@ -893,10 +934,356 @@ void music() {
   }
 }
 
+// ---------- weather (data: open-meteo.com) ----------
+String httpGet(const String& url) {
+  HTTPClient http;
+  http.setTimeout(8000);
+  String body;
+  if (http.begin(url)) {
+    if (http.GET() == 200) body = http.getString();
+    http.end();
+  }
+  return body;
+}
+// number `index` of "key", searching from `from`
+float jsonNum(const String& j, int from, const char* key, int index = 0) {
+  int i = j.indexOf(String("\"") + key + "\":", from);
+  if (i < 0) return NAN;
+  i += strlen(key) + 3;
+  if (j[i] == '[') i++;
+  while (index-- > 0) i = j.indexOf(',', i) + 1;
+  return j.substring(i, i + 12).toFloat();
+}
+String jsonStr(const String& j, const char* key) {
+  String k = String("\"") + key + "\":";
+  int i = j.indexOf(k);
+  if (i < 0) return "";
+  i += k.length();
+  while (j[i] == ' ') i++;   // some services put a space after the colon
+  if (j[i] != '"') return "";
+  i++;
+  return j.substring(i, j.indexOf('"', i));
+}
+const char* sky(int c) {
+  if (c == 0) return "Clear";
+  if (c <= 2) return "Partly cloudy";
+  if (c == 3) return "Cloudy";
+  if (c <= 48) return "Foggy";
+  if (c <= 67 || (c >= 80 && c <= 82)) return "Rainy";
+  if (c <= 86) return "Snowy";
+  return "Stormy";
+}
+void skyIcon(int x, int y, int code, bool day) {
+  bool clear = code <= 1, partly = code == 2;
+  bool snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
+  if (clear || partly) {                       // sun or moon
+    cv.fillCircle(x, y, 17, day ? UI_GOLD : WHITE);
+    if (!day) cv.fillCircle(x + 8, y - 6, 14, BG);
+  }
+  if (!clear) {                                // cloud
+    int cy = partly ? y + 10 : y;
+    uint16_t col = code >= 51 ? DIM : WHITE;
+    cv.fillCircle(x - 10, cy + 2, 10, col);
+    cv.fillCircle(x + 3, cy - 5, 14, col);
+    cv.fillCircle(x + 15, cy + 3, 9, col);
+    cv.fillRoundRect(x - 20, cy + 2, 44, 11, 5, col);
+    if (code >= 51 && !snow)
+      for (int i = 0; i < 3; i++) cv.fillRoundRect(x - 11 + i * 11, cy + 17, 3, 8, 1, CYAN_);
+    if (snow)
+      for (int i = 0; i < 3; i++) cv.fillCircle(x - 10 + i * 11, cy + 20, 2, WHITE);
+  }
+  // a small happy face
+  int fy = clear ? y : (partly ? y + 12 : y + 3);
+  cv.fillCircle(x - 5, fy, 2, BG);
+  cv.fillCircle(x + 7, fy, 2, BG);
+  cv.drawFastHLine(x - 1, fy + 5, 5, BG);
+}
+
+struct Place { String label; float lat, lon; bool us; };
+
+// Returns true once a location has been chosen and saved
+bool chooseLocation() {
+  String q = "";
+  if (!prompt("City or US ZIP code", q, 30)) return false;
+  q.trim();
+  int comma = q.indexOf(',');
+  if (comma >= 0) q.remove(comma);   // the list below shows the state
+  if (!q.length() || !connectWifi()) return false;
+  frame("Weather", CYAN_, "");
+  text("Searching...", 84, 62, WHITE);
+  show();
+  bool zip = q.length() == 5;
+  for (int i = 0; i < (int)q.length(); i++) if (!isDigit(q[i])) zip = false;
+  std::vector<Place> found;
+  if (zip) {
+    String j = httpGet("http://api.zippopotam.us/us/" + q);
+    String name = jsonStr(j, "place name"), lat = jsonStr(j, "latitude"), lon = jsonStr(j, "longitude");
+    if (name.length() && lat.length())
+      found.push_back({name + ", " + jsonStr(j, "state abbreviation"), lat.toFloat(), lon.toFloat(), true});
+  } else {
+    String e = q;
+    e.replace(" ", "%20");
+    String j = httpGet("http://geocoding-api.open-meteo.com/v1/search?count=10&name=" + e);
+    for (int at = j.indexOf("{\"id\":"); at >= 0;) {
+      int next = j.indexOf("{\"id\":", at + 1);
+      String r = next < 0 ? j.substring(at) : j.substring(at, next);
+      bool us = jsonStr(r, "country_code") == "US";
+      String label = jsonStr(r, "name"), region = jsonStr(r, "admin1");
+      if (region.length()) label += ", " + region;
+      if (!us) label += ", " + jsonStr(r, "country_code");
+      found.push_back({label, jsonNum(r, 0, "latitude"), jsonNum(r, 0, "longitude"), us});
+      at = next;
+    }
+    std::stable_sort(found.begin(), found.end(), [](const Place& a, const Place& b) { return a.us && !b.us; });
+  }
+  WiFi.mode(WIFI_OFF);
+  if (found.empty()) { toast("No place found", UI_PINK); return false; }
+  int sel = 0;
+  bool redraw = true, pick = found.size() == 1;
+  while (!pick) {
+    if (redraw) {
+      redraw = false;
+      frame("Which one?", CYAN_, "; . move   Enter pick   ` back");
+      for (int i = max(0, sel - 4), y = 27; i < (int)found.size() && y < 115; i++, y += 19) {
+        cv.fillRoundRect(8, y, 224, 17, 5, i == sel ? CYAN_ : CARD);
+        text(found[i].label.substring(0, 35), 14, y + 5, i == sel ? BG : WHITE);
+      }
+      show();
+    }
+    for (auto& k : readKeys(false)) {
+      redraw = true;
+      if (k.esc) return false;
+      if (k.up) sel = (sel + found.size() - 1) % found.size();
+      if (k.down) sel = (sel + 1) % found.size();
+      if (k.enter) pick = true;
+    }
+    delay(10);
+  }
+  prefs.putString("wname", found[sel].label);
+  prefs.putFloat("wlat", found[sel].lat);
+  prefs.putFloat("wlon", found[sel].lon);
+  return true;
+}
+
+// text item `index` of a "key":["a","b"] list
+String jsonItem(const String& j, int from, const char* key, int index) {
+  int i = j.indexOf(String("\"") + key + "\":[", from);
+  if (i < 0) return "";
+  i = j.indexOf('"', i + strlen(key) + 4);
+  while (i >= 0 && index-- > 0) i = j.indexOf('"', j.indexOf('"', i + 1) + 1);
+  if (i < 0) return "";
+  return j.substring(i + 1, j.indexOf('"', i + 1));
+}
+String whole(float v) { return isnan(v) ? String("-") : String((int)roundf(v)); }
+String dayName(const String& date) {   // "2026-12-22" -> "Tue"
+  struct tm t = {};
+  t.tm_year = date.substring(0, 4).toInt() - 1900;
+  t.tm_mon = date.substring(5, 7).toInt() - 1;
+  t.tm_mday = date.substring(8, 10).toInt();
+  t.tm_hour = 12;
+  mktime(&t);
+  char b[8];
+  strftime(b, sizeof(b), "%a", &t);
+  return b;
+}
+String sunTime(const String& iso) {   // "2026-12-22T07:25" -> "7:25 AM"
+  if (iso.length() < 16) return "-";
+  int h = iso.substring(11, 13).toInt();
+  String m = iso.substring(13, 16);
+  if (!h12) return iso.substring(11, 16);
+  return String(h % 12 ? h % 12 : 12) + m + (h < 12 ? " AM" : " PM");
+}
+String compass(float deg) {
+  if (isnan(deg)) return "";
+  const char* d[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+  return d[(int)((deg + 22.5f) / 45) % 8];
+}
+
+void drawWeather(const String& j, int page, bool metric) {
+  int cur = j.indexOf("\"current\":{"), day = j.indexOf("\"daily\":{");
+  const char* titles[] = {"Weather now", "Details", "This week"};
+  frame(titles[page], CYAN_, ",/ page  Tab place  u F/C  ` back");
+  if (cur < 0 || day < 0) {
+    text("Couldn't get weather", 60, 58, WHITE);
+    text("r to try again", 78, 74, DIM);
+    show();
+    return;
+  }
+  if (page == 0) {
+    int code = jsonNum(j, cur, "weather_code");
+    skyIcon(46, 48, code, jsonNum(j, cur, "is_day") > 0);
+    text(whole(jsonNum(j, cur, "temperature_2m")) + (metric ? "C" : "F"), 92, 29, WHITE, 3);
+    text(sky(code), 92, 56, CYAN_);
+    text(prefs.getString("wname", "").substring(0, 23), 92, 68, DIM);
+    const char* names[] = {"High", "Low", "Rain"};
+    String values[] = {whole(jsonNum(j, day, "temperature_2m_max")), whole(jsonNum(j, day, "temperature_2m_min")),
+                       whole(jsonNum(j, day, "precipitation_probability_max")) + "%"};
+    for (int i = 0; i < 3; i++) {
+      int x = 8 + i * 76;
+      cv.fillRoundRect(x, 79, 72, 32, 7, CARD);
+      text(names[i], x + 36 - strlen(names[i]) * 3, 83, DIM);
+      text(values[i], x + 36 - values[i].length() * 6, 93, i == 2 ? CYAN_ : UI_GOLD, 2);
+    }
+  } else if (page == 1) {
+    String speed = metric ? " kmh" : " mph";
+    const char* names[] = {"Feels", "Humid", "Wind", "Gusts", "Rain", "UV", "Rise", "Set"};
+    String values[] = {whole(jsonNum(j, cur, "apparent_temperature")) + (metric ? "C" : "F"),
+                       whole(jsonNum(j, cur, "relative_humidity_2m")) + "%",
+                       String(),   // wind, filled in below
+                       whole(jsonNum(j, cur, "wind_gusts_10m")) + speed,
+                       whole(jsonNum(j, day, "precipitation_probability_max")) + "%",
+                       whole(jsonNum(j, day, "uv_index_max")),
+                       sunTime(jsonItem(j, day, "sunrise", 0)),
+                       sunTime(jsonItem(j, day, "sunset", 0))};
+    values[2] = whole(jsonNum(j, cur, "wind_speed_10m")) + speed.substring(1) + " " + compass(jsonNum(j, cur, "wind_direction_10m"));
+    for (int i = 0; i < 8; i++) {
+      int x = 8 + (i % 2) * 114, y = 26 + (i / 2) * 21;
+      cv.fillRoundRect(x, y, 110, 19, 5, CARD);
+      text(names[i], x + 6, y + 6, DIM);
+      text(values[i], x + 104 - values[i].length() * 6, y + 6, WHITE);
+    }
+  } else {
+    for (int i = 0; i < 7; i++) {
+      int y = 25 + i * 12;
+      if (i % 2 == 0) cv.fillRoundRect(6, y - 2, 228, 12, 3, CARD);
+      text(i == 0 ? String("Today") : dayName(jsonItem(j, day, "time", i)), 10, y, CYAN_);
+      text(String(sky(jsonNum(j, day, "weather_code", i))), 48, y, WHITE);
+      String rain = whole(jsonNum(j, day, "precipitation_probability_max", i)) + "%";
+      text(rain, 162 - rain.length() * 6, y, DIM);
+      String t = whole(jsonNum(j, day, "temperature_2m_max", i)) + " / " + whole(jsonNum(j, day, "temperature_2m_min", i));
+      text(t, 228 - t.length() * 6, y, UI_GOLD);
+    }
+  }
+  text("Weather data by Open-Meteo.com", 30, 113, DIM);
+  show();
+}
+
+void weather() {
+  bool metric = prefs.getBool("metric", false);
+  if (!prefs.isKey("wname") && !chooseLocation()) return;
+  int page = 0;
+  bool refresh = true;
+  while (refresh) {
+    refresh = false;
+    if (!connectWifi()) return;
+    frame("Weather", CYAN_, "");
+    text("Checking the sky...", 63, 62, WHITE);
+    show();
+    String j = httpGet("http://api.open-meteo.com/v1/forecast?latitude=" + String(prefs.getFloat("wlat"), 4) +
+                       "&longitude=" + String(prefs.getFloat("wlon"), 4) +
+                       "&current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m,"
+                       "wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
+                       "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
+                       "uv_index_max,sunrise,sunset&forecast_days=7&timezone=auto" +
+                       (metric ? "" : "&temperature_unit=fahrenheit&wind_speed_unit=mph"));
+    WiFi.mode(WIFI_OFF);
+    bool back = false, redraw = true;
+    while (!refresh && !back) {
+      if (redraw) { redraw = false; drawWeather(j, page, metric); }
+      for (auto& k : readKeys(false)) {
+        redraw = true;
+        if (k.esc) back = true;
+        if (k.left) page = (page + 2) % 3;
+        if (k.right) page = (page + 1) % 3;
+        if (k.c == 'r') refresh = true;
+        if (k.c == 'u') { metric = !metric; prefs.putBool("metric", metric); refresh = true; }
+        if (k.tab) { chooseLocation(); refresh = true; }
+      }
+      delay(10);
+    }
+  }
+}
+
+// ---------- system dashboard + commands ----------
+#define BREE_VERSION "1.4.2"
+String sizeText(uint64_t b) {
+  if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
+  return String((uint32_t)(b / 1000000)) + " MB";
+}
+String uptimeText() {
+  uint32_t t = millis() / 1000;
+  char b[24];
+  snprintf(b, sizeof(b), "%lud %02lu:%02lu:%02lu", t / 86400, t / 3600 % 24, t / 60 % 60, t % 60);
+  return b;
+}
+std::vector<String> runCommand(const String& cmd, const String& card) {
+  String batt = "Battery: " + String(M5Cardputer.Power.getBatteryLevel()) + "%  " +
+                String(M5Cardputer.Power.getBatteryVoltage() / 1000.0, 2) + " V";
+  if (cmd == "battery") return {batt};
+  if (cmd == "uptime") return {"Up " + uptimeText()};
+  if (cmd == "memory") return {"Free heap:     " + String(ESP.getFreeHeap() / 1024) + " KB",
+                               "Lowest free:   " + String(ESP.getMinFreeHeap() / 1024) + " KB",
+                               "Biggest block: " + String(ESP.getMaxAllocHeap() / 1024) + " KB",
+                               "Total heap:    " + String(ESP.getHeapSize() / 1024) + " KB"};
+  if (cmd == "sysinfo") return {};   // shown on the main screen
+  if (cmd == "time") return {clockSet() ? stamp("%A, %b %d %Y") : String("Clock not synced yet"),
+                             clockSet() ? stamp(h12 ? "%I:%M:%S %p" : "%H:%M:%S") : String("")};
+  if (cmd == "storage") return {card};
+  if (cmd == "wifi" || cmd == "ip") {   // Wi-Fi is normally off, so connect briefly
+    if (!connectWifi()) return {"Not connected"};
+    std::vector<String> r;
+    if (cmd == "ip") r = {"IP:      " + WiFi.localIP().toString(), "Gateway: " + WiFi.gatewayIP().toString()};
+    else r = {"Connected to " + WiFi.SSID(), "Signal: " + String(WiFi.RSSI()) + " dBm"};
+    WiFi.mode(WIFI_OFF);
+    return r;
+  }
+  if (cmd == "help") return {"battery  uptime  memory", "wifi     ip      time", "storage"};
+  return {"Unknown command: " + cmd, "Type help"};
+}
+void systemApp() {
+  frame("System", LIME, "");
+  text("Reading SD card...", 66, 62, WHITE);
+  show();
+  String card = "SD: not detected";
+  if (sdOk || mountSD()) card = "SD: " + sizeText(SD.totalBytes() - SD.usedBytes()) + " free of " + sizeText(SD.totalBytes());
+  String in;
+  std::vector<String> out;
+  uint32_t drawn = 0;
+  while (true) {
+    for (auto& k : readKeys(true)) {
+      drawn = 0;
+      if (k.esc) {
+        if (out.empty()) return;
+        out.clear();
+      }
+      if (k.c && in.length() < 20) in += k.c;
+      if (k.del && in.length()) in.remove(in.length() - 1);
+      if (k.enter && in.length()) {
+        in.trim();
+        in.toLowerCase();
+        out = runCommand(in, card);
+        in = "";
+      }
+    }
+    if (!drawn || millis() - drawn > 1000) {
+      drawn = millis();
+      frame("System", LIME, "type help for commands    ` back");
+      std::vector<String> lines = out;
+      int gap = 11;
+      if (lines.empty()) {
+        gap = 9;
+        lines = {"BreeOS " BREE_VERSION "  built " __DATE__,
+                 String(ESP.getChipModel()) + "  " + String(ESP.getChipCores()) + " x " + String(ESP.getCpuFreqMHz()) + " MHz",
+                 "Flash " + String(ESP.getFlashChipSize() / 1048576) + " MB, firmware " + String(ESP.getSketchSize() / 1024) + " KB",
+                 String("SDK ") + ESP.getSdkVersion(),
+                 "Battery: " + String(M5Cardputer.Power.getBatteryLevel()) + "%", card,
+                 "Wi-Fi: " + (ssid.length() ? "off, saved " + ssid.substring(0, 16) : String("not set up")),
+                 "Uptime: " + uptimeText(),
+                 "Memory: " + String(ESP.getFreeHeap() / 1024) + " KB free"};
+      }
+      for (int i = 0; i < (int)lines.size() && i < 9; i++) text(lines[i].substring(0, 37), 10, 25 + i * gap, WHITE);
+      cv.fillRoundRect(8, 105, 224, 15, 5, CARD);
+      text("> " + in + "_", 14, 109, LIME);
+      show();
+    }
+    delay(10);
+  }
+}
+
 void home(int sel) {
   frame("BreeOS", ACCENTS[accent], ", left    Enter open    right /");
-  const char* names[] = {"Voice", "Notepad", "Music", "Transfer", "Settings"};
-  const uint16_t cols[] = {UI_PINK, UI_GOLD, rgb(180, 130, 255), LIME, CYAN_};
+  const char* names[] = {"Voice", "Notepad", "Music", "Transfer", "Settings", "Weather", "System"};
+  const uint16_t cols[] = {UI_PINK, UI_GOLD, rgb(180, 130, 255), LIME, CYAN_, rgb(100, 170, 255), rgb(255, 140, 90)};
   uint16_t c = cols[sel];
   cv.fillRoundRect(30, 26, 180, 83, 12, c);
   if (sel == 0) {            // microphone
@@ -918,6 +1305,16 @@ void home(int sel) {
     cv.fillRect(104, 50, 8, 26, BG);
     cv.fillTriangle(120, 62, 132, 78, 144, 62, BG);
     cv.fillRect(128, 36, 8, 26, BG);
+  } else if (sel == 5) {     // sun and cloud
+    cv.fillCircle(132, 46, 13, BG);
+    cv.fillCircle(105, 64, 11, BG);
+    cv.fillCircle(119, 57, 15, BG);
+    cv.fillRoundRect(94, 62, 50, 14, 7, BG);
+  } else if (sel == 6) {     // little monitor
+    cv.fillRoundRect(92, 34, 56, 38, 6, BG);
+    cv.fillRect(114, 72, 12, 6, BG);
+    cv.fillRect(104, 77, 32, 4, BG);
+    for (int k = 0; k < 4; k++) cv.fillRect(102 + k * 10, 64 - (k * 7) % 19 - 5, 6, (k * 7) % 19 + 5, c);
   } else {                   // sliders
     for (int k = 0; k < 3; k++) {
       int y = 40 + k * 15;
@@ -928,7 +1325,8 @@ void home(int sel) {
   text(names[sel], 120 - strlen(names[sel]) * 6, 87, BG, 2);
   text("<", 11, 60, c, 2);
   text(">", 219, 60, c, 2);
-  for (int k = 0; k < 5; k++) cv.fillCircle(96 + k * 12, 115, k == sel ? 3 : 2, k == sel ? c : DIM);
+  const int place[] = {0, 1, 2, 5, 6, 3, 4};   // dot position of each card
+  for (int k = 0; k < 7; k++) cv.fillCircle(84 + k * 12, 115, k == place[sel] ? 3 : 2, k == place[sel] ? c : DIM);
   show();
 }
 
@@ -966,22 +1364,32 @@ void setup() {
 }
 
 void loop() {
-  static int sel = 0;
+  static const int order[] = {0, 1, 2, 5, 6, 3, 4};   // Voice, Notepad, Music, Weather, System, Transfer, Settings
+  static int pos = 0;
   static bool redraw = true;
   static uint32_t drawn = 0;
-  if (redraw || millis() - drawn > 2000) { home(sel); redraw = false; drawn = millis(); }
+  if (redraw || millis() - drawn > 2000) { home(order[pos]); redraw = false; drawn = millis(); }
   for (auto& k : readKeys(false)) {
     redraw = true;
-    if (k.left) sel = (sel + 4) % 5;
-    if (k.right) sel = (sel + 1) % 5;
+    if (k.left) pos = (pos + 6) % 7;
+    if (k.right) pos = (pos + 1) % 7;
     if (k.enter) {
+      int sel = order[pos];
       if (sel < 2) library(sel == 1);
       else if (sel == 2) music();
       else if (sel == 3) transfer();
-      else settings();
+      else if (sel == 4) settings();
+      else if (sel == 5) weather();
+      else systemApp();
     }
   }
   if (!timeOk && !syncing && syncTries < 5 && millis() - syncStart > 60000) startSync();
-  if (M5Cardputer.BtnA.wasPressed()) { rot = (rot + 1) % 4; prefs.putInt("rot2", rot); M5Cardputer.Display.fillScreen(BLACK); M5Cardputer.Display.setRotation(rot); redraw = true; }
+  if (M5Cardputer.BtnA.wasHold()) {   // hold G0 on the home screen to rotate
+    rot = (rot + 1) % 4;
+    prefs.putInt("rot2", rot);
+    M5Cardputer.Display.fillScreen(BLACK);
+    M5Cardputer.Display.setRotation(rot);
+    redraw = true;
+  }
   delay(10);
 }
