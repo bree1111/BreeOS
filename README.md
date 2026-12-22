@@ -36,7 +36,7 @@ BreeOS uses [PlatformIO](https://platformio.org/) and the Arduino framework.
 Clone the repository:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/BreeOS.git
+git clone https://github.com/bree1111/BreeOS.git
 cd BreeOS
 ```
 
