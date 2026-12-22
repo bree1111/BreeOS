@@ -15,18 +15,6 @@ Designed around simplicity and everyday usefulness, BreeOS brings together voice
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi.
 - ⚙️ **System Settings** — Customize display, audio, and system preferences.
 
-![Menu Voice](assets/menu-voice.jpg)
-![Menu Notepad](assets/menu-notepad.jpg)
-![Menu Transfer](assets/menu-transfer.jpg)
-![Menu Settings](assets/menu-settings.jpg)
-![Voice Memos](assets/voice-memos.jpg)
-![Recording](assets/recording.jpg)
-![Notepad](assets/notepad.jpg)
-![Writing a note](assets/writing-note.jpg)
-![Settings](assets/settings.jpg)
-![File Transfer](assets/file-transfer.jpg)
-
-
 ## Hardware
 
 - M5Stack Cardputer ADV
@@ -62,6 +50,15 @@ pio run
 
 BreeOS is released under the MIT License. See [LICENSE](LICENSE) for details.
 
----
+![Menu Voice](assets/menu-voice.jpg)
+![Menu Notepad](assets/menu-notepad.jpg)
+![Menu Transfer](assets/menu-transfer.jpg)
+![Menu Settings](assets/menu-settings.jpg)
+![Voice Memos](assets/voice-memos.jpg)
+![Recording](assets/recording.jpg)
+![Notepad](assets/notepad.jpg)
+![Writing a note](assets/writing-note.jpg)
+![Settings](assets/settings.jpg)
+![File Transfer](assets/file-transfer.jpg)
 
 Made with ❤️ by Bree.
