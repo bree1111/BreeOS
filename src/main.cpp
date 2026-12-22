@@ -5,6 +5,9 @@
 #include <Preferences.h>
 #include <AudioFileSourceSD.h>
 #include <AudioGeneratorMP3.h>
+#include <AudioGeneratorWAV.h>
+#include <AudioGeneratorFLAC.h>
+#include <AudioGeneratorAAC.h>
 #include <AudioOutput.h>
 #include <codec-shine.h>
 #include <vector>
@@ -52,6 +55,7 @@ bool mountSD() {
     if (SD.begin(12, SPI, hz)) {
       SD.mkdir("/rec");
       SD.mkdir("/notes");
+      SD.mkdir("/music");
       return sdOk = true;
     }
     delay(100);
@@ -317,7 +321,9 @@ class Out : public AudioOutput {
   bool begin() override { n = 0; return true; }
   bool ConsumeSample(int16_t s[2]) override {
     if (n >= 1536) { flush(); return false; }   // the decoder offers this sample again
-    buf[i][n++] = ((int32_t)s[0] + s[1]) / 2;
+    int16_t c[2] = {s[0], s[1]};
+    MakeSampleStereo16(c);
+    buf[i][n++] = ((int32_t)c[0] + c[1]) / 2;
     return true;
   }
   void flush() override {
@@ -697,10 +703,200 @@ void settings() {
 }
 
 // ---------- home ----------
+// ---------- music ----------
+bool shuffled = false;
+String lower(String v) { v.toLowerCase(); return v; }
+bool isAudio(const String& n) {
+  String l = lower(n);
+  return l.endsWith(".mp3") || l.endsWith(".flac") || l.endsWith(".wav") || l.endsWith(".aac");
+}
+String baseName(const String& p) { return p.substring(p.lastIndexOf('/') + 1); }
+bool byName(const String& a, const String& b) { return strcasecmp(a.c_str(), b.c_str()) < 0; }
+
+void readDir(const String& dir, std::vector<String>& dirs, std::vector<String>& files) {
+  File d = SD.open(dir);
+  if (!d) return;
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    String n = baseName(f.name());
+    if (!n.startsWith(".")) {
+      if (f.isDirectory()) dirs.push_back(dir + "/" + n);
+      else if (isAudio(n)) files.push_back(dir + "/" + n);
+    }
+    f.close();
+  }
+  std::sort(dirs.begin(), dirs.end(), byName);
+  std::sort(files.begin(), files.end(), byName);
+}
+void gather(const String& dir, std::vector<String>& out, int depth = 0) {
+  std::vector<String> dirs, files;
+  readDir(dir, dirs, files);
+  for (auto& f : files) if (out.size() < 500) out.push_back(f);
+  if (depth < 4) for (auto& d : dirs) gather(d, out, depth + 1);
+}
+// play order; in shuffle mode the chosen track stays first
+std::vector<int> makeOrder(int count, int first, int& pos) {
+  std::vector<int> o;
+  for (int i = 0; i < count; i++) o.push_back(i);
+  pos = first;
+  if (shuffled) {
+    std::swap(o[0], o[first]);
+    for (int i = count - 1; i > 1; i--) std::swap(o[i], o[1 + esp_random() % i]);
+    pos = 0;
+  }
+  return o;
+}
+void drawRecord(const String& path, float progress, bool paused, float angle, int num, int total) {
+  uint16_t a = rgb(180, 130, 255);
+  frame(paused ? "Paused" : "Music", a, ",/ track  [] seek  s mix  ` stop");
+  cv.fillCircle(50, 66, 36, BLACK);
+  for (int r = 32; r > 16; r -= 5) cv.drawCircle(50, 66, r, CARD);
+  cv.fillCircle(50, 66, 13, a);
+  cv.fillCircle(50, 66, 2, BG);
+  cv.fillCircle(50 + (int)(cosf(angle) * 25), 66 + (int)(sinf(angle) * 25), 3, WHITE);
+  String title = baseName(path);
+  title = title.substring(0, title.lastIndexOf('.'));
+  for (int i = 0; i < 3 && i * 22 < (int)title.length(); i++)
+    text(title.substring(i * 22, i * 22 + 22), 96, 30 + i * 11, WHITE);
+  String album = baseName(path.substring(0, path.lastIndexOf('/')));
+  text(album.substring(0, 22), 96, 67, DIM);
+  text(String(num) + " of " + String(total), 96, 84, a);
+  if (shuffled) text("SHUFFLE", 182, 84, LIME);
+  cv.fillRoundRect(14, 108, 212, 6, 3, CARD);
+  cv.fillRoundRect(14, 108, max(6, (int)(212 * progress)), 6, 3, a);
+  show();
+}
+// returns 1 = next, -1 = previous, 0 = stop, 2 = couldn't play
+int playTrack(const std::vector<String>& list, std::vector<int>& order, int& pos) {
+  String path = list[order[pos]], l = lower(path);
+  auto* src = new AudioFileSourceSD(path.c_str());
+  auto* out = new Out();
+  bool mp3 = l.endsWith(".mp3"), wav = l.endsWith(".wav");
+  AudioGenerator* gen;
+  if (mp3) gen = new AudioGeneratorMP3();
+  else if (wav) gen = new AudioGeneratorWAV();
+  else if (l.endsWith(".flac")) gen = new AudioGeneratorFLAC();
+  else gen = new AudioGeneratorAAC();
+  if (mp3) {   // jump over the ID3 tag, which can hold large cover art
+    uint8_t h[10];
+    if (src->read(h, 10) == 10 && !memcmp(h, "ID3", 3))
+      src->seek(10 + ((h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9]), SEEK_SET);
+    else src->seek(0, SEEK_SET);
+  }
+  int result = 1;
+  if (src->isOpen() && gen->begin(src, out)) {
+    bool paused = false, done = false;
+    uint32_t drawn = 0;
+    float angle = 0;
+    while (!done && gen->isRunning()) {
+      for (auto& k : readKeys(false)) {
+        drawn = 0;
+        if (k.enter || k.esc || k.del) { result = 0; done = true; }
+        if (k.right) { result = 1; done = true; }
+        if (k.left) { result = -1; done = true; }
+        if (k.c == ' ') paused = !paused;
+        if (k.c == 's') {
+          shuffled = !shuffled;
+          prefs.putBool("shuf", shuffled);
+          order = makeOrder(list.size(), order[pos], pos);
+        }
+        if ((k.c == '[' || k.c == ']') && (mp3 || wav)) {
+          long step = wav ? 882000 : 160000;   // roughly 5-10 seconds
+          long to = (long)src->getPos() + (k.c == ']' ? step : -step);
+          src->seek(constrain(to, wav ? 44L : 0L, (long)src->getSize() - 1), SEEK_SET);
+        }
+        if (k.up) volume = min(255, volume + 15);
+        if (k.down) volume = max(0, volume - 15);
+        M5Cardputer.Speaker.setVolume(volume);
+      }
+      if (done) break;
+      if (paused) delay(10);
+      else if (!gen->loop()) break;
+      if (millis() - drawn > 150) {
+        drawn = millis();
+        if (!paused) angle += 0.5f;
+        float p = src->getSize() ? (float)src->getPos() / src->getSize() : 0;
+        drawRecord(path, p, paused, angle, pos + 1, list.size());
+      }
+    }
+    if (done) M5Cardputer.Speaker.stop();
+    gen->stop();
+    while (!done && M5Cardputer.Speaker.isPlaying()) delay(5);
+    M5Cardputer.Speaker.stop();
+  } else {
+    result = 2;
+    toast("Can't play this one", UI_PINK);
+  }
+  delete gen; delete out; delete src;
+  return result;
+}
+void playQueue(const std::vector<String>& list, int first) {
+  if (list.empty()) return toast("No music here", UI_PINK);
+  int pos, failed = 0;
+  auto order = makeOrder(list.size(), first, pos);
+  while (pos >= 0 && pos < (int)order.size()) {
+    int r = playTrack(list, order, pos);
+    if (r == 0) break;
+    if (r == 2) { if (++failed >= 3) break; r = 1; }
+    else failed = 0;
+    pos = max(0, pos + r);
+  }
+  prefs.putInt("vol", volume);
+}
+void music() {
+  if (!sdOk && !mountSD()) return toast("SD card not detected", UI_PINK);
+  String dir = "/music";
+  std::vector<String> dirs, files;
+  readDir(dir, dirs, files);
+  int sel = 0;
+  uint32_t drawn = 0;
+  while (true) {
+    int total = 1 + dirs.size() + files.size(), nd = dirs.size();
+    if (millis() - drawn > 3000) {
+      drawn = millis();
+      frame(dir == "/music" ? String("Music") : baseName(dir).substring(0, 14), rgb(180, 130, 255),
+            shuffled ? "s shuffle: ON     ` back" : "s shuffle: off    ` back");
+      for (int i = max(0, sel - 4), y = 27; i < total && y < 115; i++, y += 19) {
+        String label = i == 0 ? String("> Play all") : i <= nd ? "[" + baseName(dirs[i - 1]) + "]" : baseName(files[i - 1 - nd]);
+        cv.fillRoundRect(8, y, 224, 17, 5, i == sel ? rgb(180, 130, 255) : CARD);
+        text(label.substring(0, 35), 14, y + 5, i == sel ? BG : WHITE);
+      }
+      show();
+    }
+    for (auto& k : readKeys(false)) {
+      drawn = 0;
+      bool moved = false;
+      if (k.esc) {
+        if (dir == "/music") return;
+        dir = dir.substring(0, dir.lastIndexOf('/'));
+        moved = true;
+      }
+      if (k.up) sel = (sel + total - 1) % total;
+      if (k.down) sel = (sel + 1) % total;
+      if (k.c == 's') { shuffled = !shuffled; prefs.putBool("shuf", shuffled); }
+      if (k.enter) {
+        if (sel == 0) {
+          std::vector<String> all;
+          gather(dir, all);
+          playQueue(all, shuffled && all.size() ? esp_random() % all.size() : 0);
+        } else if (sel <= nd) { dir = dirs[sel - 1]; moved = true; }
+        else playQueue(files, sel - 1 - nd);
+      }
+      if (moved) {
+        dirs.clear();
+        files.clear();
+        readDir(dir, dirs, files);
+        sel = 0;
+        break;
+      }
+    }
+    delay(10);
+  }
+}
+
 void home(int sel) {
   frame("BreeOS", ACCENTS[accent], ", left    Enter open    right /");
-  const char* names[] = {"Voice", "Notepad", "Transfer", "Settings"};
-  const uint16_t cols[] = {UI_PINK, UI_GOLD, LIME, CYAN_};
+  const char* names[] = {"Voice", "Notepad", "Music", "Transfer", "Settings"};
+  const uint16_t cols[] = {UI_PINK, UI_GOLD, rgb(180, 130, 255), LIME, CYAN_};
   uint16_t c = cols[sel];
   cv.fillRoundRect(30, 26, 180, 83, 12, c);
   if (sel == 0) {            // microphone
@@ -710,7 +906,14 @@ void home(int sel) {
   } else if (sel == 1) {     // notepad
     cv.fillRoundRect(103, 32, 34, 46, 5, BG);
     for (int y = 41; y <= 65; y += 8) cv.fillRect(109, y, 22, 3, c);
-  } else if (sel == 2) {     // up and down arrows
+  } else if (sel == 2) {     // music note
+    cv.fillCircle(106, 72, 9, BG);
+    cv.fillCircle(132, 66, 9, BG);
+    cv.fillRect(111, 40, 5, 32, BG);
+    cv.fillRect(137, 34, 5, 32, BG);
+    cv.fillTriangle(111, 40, 141, 34, 141, 43, BG);
+    cv.fillTriangle(111, 40, 111, 49, 141, 43, BG);
+  } else if (sel == 3) {     // up and down arrows
     cv.fillTriangle(96, 50, 108, 34, 120, 50, BG);
     cv.fillRect(104, 50, 8, 26, BG);
     cv.fillTriangle(120, 62, 132, 78, 144, 62, BG);
@@ -725,7 +928,7 @@ void home(int sel) {
   text(names[sel], 120 - strlen(names[sel]) * 6, 87, BG, 2);
   text("<", 11, 60, c, 2);
   text(">", 219, 60, c, 2);
-  for (int k = 0; k < 4; k++) cv.fillCircle(102 + k * 12, 115, k == sel ? 3 : 2, k == sel ? c : DIM);
+  for (int k = 0; k < 5; k++) cv.fillCircle(96 + k * 12, 115, k == sel ? 3 : 2, k == sel ? c : DIM);
   show();
 }
 
@@ -753,6 +956,7 @@ void setup() {
   cv.setTextWrap(false);
   server.on("/", page);
   server.on("/get", download);
+  shuffled = prefs.getBool("shuf", false);
   mountSD();
   timeval zero = {0, 0};
   settimeofday(&zero, nullptr);   // throw away any leftover time
@@ -768,11 +972,12 @@ void loop() {
   if (redraw || millis() - drawn > 2000) { home(sel); redraw = false; drawn = millis(); }
   for (auto& k : readKeys(false)) {
     redraw = true;
-    if (k.left) sel = (sel + 3) % 4;
-    if (k.right) sel = (sel + 1) % 4;
+    if (k.left) sel = (sel + 4) % 5;
+    if (k.right) sel = (sel + 1) % 5;
     if (k.enter) {
       if (sel < 2) library(sel == 1);
-      else if (sel == 2) transfer();
+      else if (sel == 2) music();
+      else if (sel == 3) transfer();
       else settings();
     }
   }
