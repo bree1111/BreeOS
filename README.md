@@ -22,7 +22,7 @@ Combining voice recording, music playback, note-taking, weather forecasts, syste
 - ⌨️ **System Terminal** — Run built-in commands to inspect battery, memory, uptime, Wi-Fi connectivity, IP configuration, time, and storage.
 - 📡 **Wireless File Transfer** — Transfer voice recordings, notes, and screenshots wirelessly through a web browser on the same Wi-Fi network.
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi, with configurable time zones and 12/24-hour formats.
-- 📸 **Screenshot Capture** — Capture the current screen and save screenshots as BMP files directly to your MicroSD card.
+- 📸 **Screenshot Capture** — Capture the current screen and save screenshots as BMP files directly to your MicroSD card (GO Btn).
 - ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, accent colors, time zone, clock format, and Wi-Fi credentials.
 
 ## Hardware
