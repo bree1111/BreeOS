@@ -159,10 +159,10 @@ void toast(const String& msg, uint16_t color = UI_GOLD) {
   show();
   delay(1100);
 }
-bool confirmDelete() {
+bool confirmDelete(const char* msg = "Delete this file?") {
   cv.fillRoundRect(30, 40, 180, 56, 8, CARD);
   cv.drawRoundRect(30, 40, 180, 56, 8, UI_PINK);
-  text("Delete this file?", 69, 52, WHITE);
+  text(msg, 120 - strlen(msg) * 3, 52, WHITE);
   text("Enter = yes    ` = no", 57, 76, DIM);
   show();
   while (true) {
@@ -316,7 +316,7 @@ class Out : public AudioOutput {
  public:
   bool begin() override { n = 0; return true; }
   bool ConsumeSample(int16_t s[2]) override {
-    if (n >= 1536) flush();
+    if (n >= 1536) { flush(); return false; }   // the decoder offers this sample again
     buf[i][n++] = ((int32_t)s[0] + s[1]) / 2;
     return true;
   }
@@ -328,6 +328,53 @@ class Out : public AudioOutput {
   bool stop() override { flush(); return true; }
 };
 
+String clockTime(int sec) {
+  char t[10];
+  snprintf(t, sizeof(t), "%d:%02d", sec / 60, sec % 60);
+  return t;
+}
+void drawTape(const String& title, float progress, int sec, int total, bool paused, float angle) {
+  uint16_t a = paused ? UI_GOLD : LIME;
+  frame(paused ? "Paused" : "Now playing", a, "Space pause  , / skip  ` stop");
+  // cassette body and label
+  cv.fillRoundRect(36, 26, 168, 64, 8, CARD);
+  cv.drawRoundRect(36, 26, 168, 64, 8, a);
+  cv.fillRoundRect(42, 30, 156, 16, 4, WHITE);
+  text(title.substring(0, 25), 120 - min(25, (int)title.length()) * 3, 34, BG);
+  cv.fillRoundRect(52, 51, 136, 33, 16, BG);
+  // spinning reels
+  for (int x : {70, 170}) {
+    cv.fillCircle(x, 67, 13, WHITE);
+    cv.fillCircle(x, 67, 5, BG);
+    for (int k = 0; k < 3; k++) {
+      float r = angle + k * 2.094f;
+      cv.fillCircle(x + (int)(cosf(r) * 9), 67 + (int)(sinf(r) * 9), 2, UI_PINK);
+    }
+  }
+  // tape window: bouncing bars
+  for (int k = 0; k < 7; k++) {
+    int h = paused ? 3 : 4 + (int)(fabsf(sinf(angle * 1.7f + k * 1.3f)) * 14);
+    cv.fillRect(94 + k * 8, 67 - h / 2, 5, h, a);
+  }
+  // play / pause badge on the left
+  cv.fillCircle(19, 58, 11, a);
+  if (paused) cv.fillTriangle(16, 52, 16, 64, 25, 58, BG);
+  else { cv.fillRect(14, 53, 4, 11, BG); cv.fillRect(21, 53, 4, 11, BG); }
+  // volume meter on the right
+  int v = volume * 60 / 255;
+  cv.fillRoundRect(217, 28, 8, 60, 3, CARD);
+  cv.fillRect(217, 88 - v, 8, v, CYAN_);
+  text("vol", 212, 92, DIM);
+  // progress and time
+  cv.fillRoundRect(20, 103, 200, 5, 2, CARD);
+  cv.fillRoundRect(20, 103, max(4, (int)(200 * progress)), 5, 2, a);
+  cv.fillCircle(20 + (int)(200 * progress), 105, 4, WHITE);
+  text(clockTime(sec), 20, 112, WHITE);
+  String end = clockTime(total);
+  text(end, 220 - end.length() * 6, 112, DIM);
+  show();
+}
+
 void play(const Item& it) {
   auto* src = new AudioFileSourceSD(it.path.c_str());
   auto* out = new Out();
@@ -335,12 +382,11 @@ void play(const Item& it) {
   if (mp3->begin(src, out)) {
     uint32_t drawn = 0;
     bool quit = false, paused = false;
+    float angle = 0;
     while (!quit && mp3->isRunning()) {
-      if (paused) delay(10);
-      else if (!mp3->loop()) break;
       for (auto& k : readKeys(false)) {
         drawn = 0;
-        if (k.enter || k.esc) quit = true;
+        if (k.enter || k.esc || k.del) quit = true;
         if (k.c == ' ') paused = !paused;
         if (k.left || k.right) {   // 64 kbps = 8000 bytes per second
           long to = (long)src->getPos() + (k.right ? 40000 : -40000);
@@ -350,24 +396,17 @@ void play(const Item& it) {
         if (k.down) volume = max(0, volume - 15);
         M5Cardputer.Speaker.setVolume(volume);
       }
-      if (millis() - drawn > 200) {
+      if (quit) break;
+      if (paused) delay(10);
+      else if (!mp3->loop()) break;
+      if (millis() - drawn > 120) {
         drawn = millis();
-        frame(paused ? "Paused" : "Playing", LIME, "Space pause  , / 5s  ; . vol");
-        int size = it.label.length() > 18 ? 1 : 2;
-        text(it.label, 120 - it.label.length() * 3 * size, 36, WHITE, size);
-        int sec = src->getPos() / 8000, total = src->getSize() / 8000;
-        char t[16];
-        snprintf(t, sizeof(t), "%d:%02d / %d:%02d", sec / 60, sec % 60, total / 60, total % 60);
-        text(t, 120 - strlen(t) * 3, 78, DIM);
+        if (!paused) angle += 0.45f;
         float p = src->getSize() ? (float)src->getPos() / src->getSize() : 0;
-        cv.fillRoundRect(20, 62, 200, 8, 4, CARD);
-        cv.fillRoundRect(20, 62, max(8, (int)(200 * p)), 8, 4, LIME);
-        text("Volume", 20, 98, DIM);
-        cv.fillRoundRect(70, 98, 150, 7, 3, CARD);
-        cv.fillRoundRect(70, 98, max(6, volume * 150 / 255), 7, 3, CYAN_);
-        show();
+        drawTape(it.label, p, src->getPos() / 8000, src->getSize() / 8000, paused, angle);
       }
     }
+    if (quit) M5Cardputer.Speaker.stop();   // silence right away
     mp3->stop();
     while (!quit && M5Cardputer.Speaker.isPlaying()) delay(5);
     M5Cardputer.Speaker.stop();
@@ -606,11 +645,13 @@ void settings() {
       String("Clock        ") + (h12 ? "12h" : "24h"),
       "Wi-Fi name   " + ssid.substring(0, 20),
       "Wi-Fi pass   " + String(wpass.length() ? "******" : ""),
-      "Sync clock now"};
+      "Sync clock now",
+      "Reset settings"};
     frame("Settings", ACCENTS[accent], ", / change  Enter edit  ` back");
+    int top = sel > 9 ? 1 : 0;   // scroll to reach the last row
     for (int i = 0; i < 10; i++) {
-      if (i == sel) cv.fillRoundRect(8, 26 + i * 9, 224, 10, 3, ACCENTS[accent]);
-      text(rows[i], 14, 27 + i * 9, i == sel ? BG : WHITE);
+      if (i + top == sel) cv.fillRoundRect(8, 26 + i * 9, 224, 10, 3, ACCENTS[accent]);
+      text(rows[i + top], 14, 27 + i * 9, i + top == sel ? BG : WHITE);
     }
     show();
     for (auto& k : readKeys(false)) {
@@ -623,8 +664,8 @@ void settings() {
         tzset();
         return;
       }
-      if (k.up) sel = (sel + 9) % 10;
-      if (k.down) sel = (sel + 1) % 10;
+      if (k.up) sel = (sel + 10) % 11;
+      if (k.down) sel = (sel + 1) % 11;
       if (d && sel == 0) M5Cardputer.Display.setBrightness(bright = constrain(bright + d * 25, 30, 255));
       if (d && sel == 1) {
         int i = 0;
@@ -636,6 +677,14 @@ void settings() {
       if (d && sel == 4) accent = (accent + d + 4) % 4;
       if (d && sel == 5) zone = (zone + d + 5) % 5;
       if (d && sel == 6) h12 = !h12;
+      if (k.enter && sel == 10 && confirmDelete("Reset all settings?")) {
+        prefs.clear();
+        WiFi.persistent(true);
+        WiFi.mode(WIFI_STA);
+        WiFi.disconnect(true, true);   // also erase the Wi-Fi system's saved copy
+        delay(200);
+        ESP.restart();
+      }
       if (k.enter && sel == 7) prompt("Wi-Fi name", ssid, 32);
       if (k.enter && sel == 8) prompt("Wi-Fi password", wpass, 63);
       if (k.enter && sel == 9 && connectWifi()) {
@@ -707,6 +756,7 @@ void setup() {
   mountSD();
   timeval zero = {0, 0};
   settimeofday(&zero, nullptr);   // throw away any leftover time
+  WiFi.persistent(false);
   sntp_set_time_sync_notification_cb(onTimeSync);
   startSync();
 }
