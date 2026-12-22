@@ -73,19 +73,18 @@ BreeOS is released under the MIT License. See [LICENSE](LICENSE) for details.
 
 ## Screenshots
 
-![Menu Voice](assets/menu-voice.jpg)
-![Menu Notepad](assets/menu-notepad.jpg)
-![Menu Music](assets/menu-music.jpg)
-![Menu Transfer](assets/menu-transfer.jpg)
-![Menu Settings](assets/menu-settings.jpg)
-![Voice Memos](assets/voice-memos.jpg)
-![Voice Memo Now Playing](assets/now-playing.jpg)
-![Recording](assets/recording.jpg)
-![Notepad](assets/notepad.jpg)
-![Writing a note](assets/writing-note.jpg)
-![Music List](assets/music-list.jpg)
-![Music Now Playing](assets/music-now-playing.jpg)
-![Settings](assets/settings.jpg)
-![File Transfer](assets/file-transfer.jpg)
+![Menu Voice](assets/menu-voice.bmp)
+![Menu Notepad](assets/menu-notepad.bmp)
+![Menu Music](assets/menu-music.bmp)
+![Menu Transfer](assets/menu-transfer.bmp)
+![Menu Settings](assets/menu-settings.bmp)
+![Voice Memos](assets/voice-memos.bmp)
+![Voice Memo Now Playing](assets/voice-playing.bmp)
+![Recording](assets/recording.bmp)
+![Notepad](assets/notepad.bmp)
+![Music List](assets/music-list.bmp)
+![Music Now Playing](assets/music-playing.bmp)
+![Settings](assets/settings.bmp)
+![File Transfer](assets/file-transfer.bmp)
 
 Made with ❤️ by Bree.
