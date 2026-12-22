@@ -15,6 +15,17 @@ Designed around simplicity and everyday usefulness, BreeOS brings together voice
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi.
 - ⚙️ **System Settings** — Customize display, audio, and system preferences.
 
+![Menu Voice](assets/menu-voice.png)
+![Menu Notepad](assets/menu-notepad.png)
+![Menu Transfer](assets/menu-transfer.png)
+![Menu Settings](assets/menu-settings.png)
+![Voice Memos](assets/voice-memos.png)
+![Recording](assets/recording.png)
+![Notepad](assets/notepad.png)
+![Writing a note](assets/writing-note.png)
+![Settings](assets/settings.png)
+![File Transfer](assets/file-transfer.png)
+
 ## Hardware
 
 - M5Stack Cardputer ADV
