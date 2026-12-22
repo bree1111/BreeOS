@@ -52,13 +52,16 @@ BreeOS is released under the MIT License. See [LICENSE](LICENSE) for details.
 
 ![Menu Voice](assets/menu-voice.jpg)
 ![Menu Notepad](assets/menu-notepad.jpg)
+![Menu Music](assets/menu-music.jpg)
 ![Menu Transfer](assets/menu-transfer.jpg)
 ![Menu Settings](assets/menu-settings.jpg)
 ![Voice Memos](assets/voice-memos.jpg)
-![Now Playing](assets/now-playing.jpg)
+![Voice Memo Now Playing](assets/now-playing.jpg)
 ![Recording](assets/recording.jpg)
 ![Notepad](assets/notepad.jpg)
 ![Writing a note](assets/writing-note.jpg)
+![Music List](assets/music-list.jpg)
+![Music Now Playing](assets/music-now-playing.jpg)
 ![Settings](assets/settings.jpg)
 ![File Transfer](assets/file-transfer.jpg)
 
