@@ -2,18 +2,21 @@
 
 **A little operating system for the M5Stack Cardputer ADV.**
 
-BreeOS is a lightweight, minimalist custom firmware project that transforms the Cardputer ADV into a pocket-sized personal audio recorder and notepad.
+BreeOS is a lightweight, minimalist custom firmware project that transforms the Cardputer ADV into a pocket-sized personal media device.
 
-Designed around simplicity and everyday usefulness, BreeOS brings together voice recording, audio playback, note-taking, and wireless file management in one compact device.
+BreeOS brings together voice recording, music playback, note-taking, and wireless file management in one compact device.
 
 ## Features
 
 - 🎙️ **Voice Recording** — Record voice memos with MP3 encoding.
-- 🎧 **Audio Playback** — Listen to your recordings directly on the device.
-- 📝 **Built-in Notepad** — Write and save text notes automatically.
-- 📡 **Wireless File Transfer** — Transfer files wirelessly through a web browser.
+- 🎵 **Music Player** — Browse your MicroSD music library and play MP3, FLAC, WAV, and AAC audio files.
+- 🔀 **Shuffle Playback** — Randomize your listening queue, with shuffle preferences saved between sessions.
+- 🎧 **Playback Controls** — Pause, resume, skip tracks, seek through supported formats, and adjust volume.
+- 📂 **Music Library** — Browse music folders and subfolders, or play all tracks in a directory.
+- 📝 **Built-in Notepad** — Write and save text notes automatically, with periodic autosaving.
+- 📡 **Wireless File Transfer** — Transfer recordings and notes wirelessly through a web browser.
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi.
-- ⚙️ **System Settings** — Customize display, audio, and system preferences.
+- ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, accent colors, time zone, and clock format.
 
 ## Hardware
 
@@ -27,7 +30,8 @@ Precompiled firmware binaries are available under [Releases](../../releases).
 1. Download the latest BreeOS firmware `.bin` file.
 2. Flash the firmware to your Cardputer ADV using a compatible ESP32 flashing tool.
 3. Insert your MicroSD card.
-4. Power on your device.
+4. Create a `/music` folder on your MicroSD card and add your audio files.
+5. Power on your device.
 
 ## Building from Source
 
@@ -46,9 +50,28 @@ Build the firmware:
 pio run
 ```
 
+## MicroSD Card Structure
+
+BreeOS automatically creates the folders it needs:
+
+```text
+/
+├── rec/       Voice recordings
+├── notes/     Text notes
+└── music/     Music library
+    ├── artist/
+    │   └── album/
+    │       └── songs.mp3
+    └── songs.flac
+```
+
+Music folders and subfolders are browsable directly from the device.
+
 ## License
 
 BreeOS is released under the MIT License. See [LICENSE](LICENSE) for details.
+
+## Screenshots
 
 ![Menu Voice](assets/menu-voice.jpg)
 ![Menu Notepad](assets/menu-notepad.jpg)
