@@ -25,7 +25,7 @@ BreeOS brings together voice recording, music playback, note-taking, and wireles
 
 ## Installation
 
-Precompiled firmware binaries are available under [Releases](../../releases).
+Precompiled firmware binaries are available under [Releases](https://github.com/bree1111/BreeOS/tree/main/releases).
 
 1. Download the latest BreeOS firmware `.bin` file.
 2. Flash the firmware to your Cardputer ADV using a compatible ESP32 flashing tool.
