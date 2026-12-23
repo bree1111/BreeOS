@@ -120,6 +120,21 @@ BreeOS uses the following projects and services:
 - Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0)
 - ZIP lookup by [Zippopotam.us](https://zippopotam.us)
 
+## Screenshots
+
+![Home Screen](assets/home-screen.bmp)
+![Menu Settings](assets/menu-settings.bmp)
+![Menu Voice](assets/menu-voice.bmp)
+![Menu Voice Memos](assets/menu-voice-memos.bmp)
+![Voice Memo Playing](assets/voice-playing.bmp)
+![Recording](assets/recording.bmp)
+![Music Now Playing](assets/music-playing.bmp)
+![Weather](assets/weather-1.bmp)
+![Weather 2](assets/weather-2.bmp)
+![Weather 3](assets/weather-3.bmp)
+![Settings](assets/settings.bmp)
+![File Transfer](assets/file-transfer.bmp)
+
 ---
 
 Made with ❤️ by Bree.
