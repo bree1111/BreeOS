@@ -101,6 +101,33 @@ BreeOS uses the following folders:
 - Very large images may be slow to load or fail to display.
 - Back up your MicroSD card regularly, especially while using beta firmware.
 
+## Screenshots
+
+![Home Screen](assets/home-screen.bmp)
+![Menu Voice](assets/menu-voice.bmp)
+![Menu Notepad](assets/menu-notepad.bmp)
+![Menu Music](assets/menu-music.bmp)
+![Menu Photos](assets/menu-photos.bmp)
+![Menu Files](assets/menu-files.bmp)
+![Menu Weather](assets/menu-weather.bmp)
+![Menu Transfer](assets/menu-transfer.bmp)
+![Menu Settings](assets/menu-settings.bmp)
+![Menu System](assets/menu-system.bmp)
+![Voice Memos](assets/voice-memos.bmp)
+![Voice Memo Now Playing](assets/voice-playing.bmp)
+![Recording](assets/recording.bmp)
+![Notepad](assets/notepad.bmp)
+![Music List](assets/music-list.bmp)
+![Music Now Playing](assets/music-playing.bmp)
+![File Manager](assets/file-manager.bmp)
+![File Manager 2](assets/file-manager-2.bmp)
+![Weather](assets/weather-1.bmp)
+![Weather 2](assets/weather-2.bmp)
+![Weather 3](assets/weather-3.bmp)
+![System Info](assets/system-info.bmp)
+![Settings](assets/settings.bmp)
+![File Transfer](assets/file-transfer.bmp)
+
 ## Credits and License
 
 BreeOS is released under the **GNU General Public License v3.0**. See `LICENSE` for details.
