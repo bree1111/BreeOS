@@ -11,11 +11,13 @@ BreeOS brings together voice recording, music playback, note-taking, photo viewi
 - 🎙️ **Voice Recording** — Record voice memos with MP3 encoding.
 - 🎵 **Music Player** — Browse your MicroSD music library and play MP3, FLAC, WAV, and AAC audio files.
 - 🔀 **Shuffle Playback** — Randomize your listening queue.
-- 🎧 **Playback Controls** — Pause, resume, skip tracks, seek through MP3 and WAV files, and adjust volume.
+- 🎧 **Playback Controls** — Pause, resume, skip tracks, seek through supported formats, and adjust volume.
+- 🎶 **Background Music** — Keep music playing while navigating other BreeOS screens. The home screen displays current playback information, including the playing, paused, or last played track.
 - 📂 **Music Library** — Browse music folders and subfolders, or play tracks directly from the file manager.
-- 📝 **Built-in Notepad** — Write and save text notes, with automatic saving and date/time insertion.
+- 📝 **Built-in Notepad** — Write and save text notes automatically, with date and time insertion.
 - 🏠 **Home Screen** — A personalized dashboard featuring a large clock, date, weather, battery level, available storage, and a greeting.
-- 🌱 **Sprout** — A little green companion who blinks, sleeps at night, carries an umbrella in the rain, and reacts when the battery is low.
+- 🌱 **Sprout** — A little green companion who blinks, sleeps at night, carries an umbrella in the rain, and reacts when the battery is low. Sprout also wears headphones and dances while music plays.
+- ❤️ **Sprout Interactions** — Pet Sprout, feed it cookies, make it jump, and chat with it. Pet it 25 times to discover a surprise.
 - 📁 **File Manager** — Browse and manage the MicroSD card. Open, rename, copy, cut, paste, delete, and create folders, view file information, and check storage usage.
 - 📄 **Text File Editing** — Preview text files and edit short files directly on the device.
 - 🖼️ **Photo Viewer** — Browse JPG, PNG, BMP, and GIF images stored in `/images` and `/screenshots`.
@@ -26,11 +28,11 @@ BreeOS brings together voice recording, music playback, note-taking, photo viewi
 - 📡 **Wireless File Transfer** — Upload and download files through a web browser over Wi-Fi.
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi.
 - ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, accent colors, time zone, and clock format.
-- 📸 **Screenshots** — Capture screenshots using the Cardputer's G0 button.
+- 🔇 **Audio Power Management** — Shut down the audio chip after recording and when nothing is playing to help eliminate unwanted headphone humming.
 
 ## Installation
 
-BreeOS is currently in beta. Precompiled firmware binaries are available under [Releases](https://github.com/bree1111/BreeOS/tree/main/releases).
+BreeOS is currently in beta. Precompiled firmware binaries are available under [Releases](https://github.com/bree1111/BreeOS/releases).
 
 ### Install with M5Launcher
 
@@ -62,12 +64,14 @@ pio run
 | Where | Keys |
 |---|---|
 | Home screen | `Enter`, `,` or `/` opens the menu. `r` updates weather. |
+| Sprout (home) | `h` pet, `f` feed, `j` jump, `c` chat. |
+| Music (home) | `p` opens player or restarts last song, `Space` pause, `x` stop, `;` `.` volume. |
 | Menu | `,` `/` move, `Enter` opens, `` ` `` returns home. |
 | Lists | `;` `.` move, `Enter` opens, `` ` `` goes back. |
 | Voice memos | `r` rename, `Del` delete. `Space` pauses, `Enter` saves a recording. |
 | Memo playback | `Space` pause, `,` `/` skip, `;` `.` volume, `` ` `` stop. |
 | Notes | `` ` `` saves, `Tab` adds date and time, `Fn` + `,` `/` moves the cursor. |
-| Music | `Space` pause, `,` `/` track, `[` `]` seek (MP3, WAV), `s` shuffle. |
+| Music player | `Space` pause, `,` `/` track, `[` `]` seek (MP3, WAV), `s` shuffle, `x` stop, `` ` `` back (keeps playing). |
 | Photos | `,` `/` previous and next, `Space` hides the caption. |
 | Files | `m` menu, `r` rename, `n` new folder, `i` info, `Del` delete. |
 | Weather | `,` `/` pages, `Tab` location, `u` units, `r` reload. |
@@ -93,40 +97,15 @@ BreeOS uses the following folders:
 ## Good to Know
 
 - Wi-Fi credentials can be configured in Settings. Wi-Fi is needed for clock synchronization, weather, and File Transfer.
-- Weather data is retrieved from Open-Meteo.
-- Weather lookups and File Transfer are not encrypted. Only use File Transfer on a trusted network.
+- Music continues playing while navigating other screens. Press `` ` `` in the music player to return without stopping playback.
+- Recording, memo playback, File Transfer, and deleting, renaming, or pasting files in Files stop background music.
+- The audio chip is shut down after recording and whenever nothing is playing to help prevent unwanted humming. Please test with earbuds, as audio behavior can vary.
+- File Transfer and weather lookups are **not encrypted**. Only use File Transfer on a network you trust.
 - Your Wi-Fi password is stored unencrypted on the device.
 - Deleting a folder in Files removes everything inside it.
 - Progressive JPEG and WebP images are not supported.
 - Very large images may be slow to load or fail to display.
-- Back up your MicroSD card regularly, especially while using beta firmware.
-
-## Screenshots
-
-![Home Screen](assets/home-screen.bmp)
-![Menu Voice](assets/menu-voice.bmp)
-![Menu Notepad](assets/menu-notepad.bmp)
-![Menu Music](assets/menu-music.bmp)
-![Menu Photos](assets/menu-photos.bmp)
-![Menu Files](assets/menu-files.bmp)
-![Menu Weather](assets/menu-weather.bmp)
-![Menu Transfer](assets/menu-transfer.bmp)
-![Menu Settings](assets/menu-settings.bmp)
-![Menu System](assets/menu-system.bmp)
-![Voice Memos](assets/voice-memos.bmp)
-![Voice Memo Now Playing](assets/voice-playing.bmp)
-![Recording](assets/recording.bmp)
-![Notepad](assets/notepad.bmp)
-![Music List](assets/music-list.bmp)
-![Music Now Playing](assets/music-playing.bmp)
-![File Manager](assets/file-manager.bmp)
-![File Manager 2](assets/file-manager-2.bmp)
-![Weather](assets/weather-1.bmp)
-![Weather 2](assets/weather-2.bmp)
-![Weather 3](assets/weather-3.bmp)
-![System Info](assets/system-info.bmp)
-![Settings](assets/settings.bmp)
-![File Transfer](assets/file-transfer.bmp)
+- Beta firmware: back up your MicroSD card regularly.
 
 ## Credits and License
 
@@ -134,12 +113,12 @@ BreeOS is released under the **GNU General Public License v3.0**. See `LICENSE` 
 
 BreeOS uses the following projects and services:
 
-- [ESP8266Audio](https://github.com/earlephilhower/ESP8266Audio) — GPL-3.0
-- [codec-shine / Shine MP3 encoder](https://github.com/toots/shine) — LGPL
-- [AnimatedGIF](https://github.com/bitbank2/AnimatedGIF) by bitbank2 — Apache-2.0
-- [M5Cardputer](https://github.com/m5stack/M5Cardputer), [M5Unified](https://github.com/m5stack/M5Unified), and [M5GFX](https://github.com/m5stack/M5GFX) by M5Stack and contributors
-- [Open-Meteo](https://open-meteo.com) — Weather data, CC BY 4.0
-- [Zippopotam.us](https://zippopotam.us) — ZIP code lookup
+- ESP8266Audio (GPL-3.0)
+- codec-shine / Shine MP3 encoder (LGPL)
+- AnimatedGIF by bitbank2 (Apache-2.0)
+- M5Cardputer, M5Unified, and M5GFX by M5Stack and contributors
+- Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0)
+- ZIP lookup by [Zippopotam.us](https://zippopotam.us)
 
 ---
 
