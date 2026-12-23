@@ -124,7 +124,6 @@ BreeOS uses the following projects and services:
 
 ![Home Screen](assets/home-screen.bmp)
 ![Menu Settings](assets/menu-settings.bmp)
-![Menu Voice](assets/menu-voice.bmp)
 ![Menu Voice Memos](assets/menu-voice-memos.bmp)
 ![Voice Memo Playing](assets/voice-playing.bmp)
 ![Recording](assets/recording.bmp)
