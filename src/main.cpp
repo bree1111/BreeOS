@@ -25,7 +25,15 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 M5Canvas cv(&M5Cardputer.Display);
 Preferences prefs;
 bool sdOk = false;
-int rot = 1, volume = 180;
+int rot = 1, volume = 150;
+// The speaker squares this number, so the steps are tiny at the quiet end
+const int VOLS[] = {0, 3, 5, 7, 10, 14, 19, 26, 35, 47, 63, 84, 112, 150, 200, 255};
+int volLevel() {   // 0 to 15
+  int i = 0;
+  while (i < 15 && VOLS[i] < volume) i++;
+  return i;
+}
+void stepVolume(int d) { volume = VOLS[constrain(volLevel() + d, 0, 15)]; }
 
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3); }
 const uint16_t BG = rgb(14, 14, 28), CARD = rgb(34, 34, 62), DIM = rgb(140, 140, 175),
@@ -455,7 +463,7 @@ void drawTape(const String& title, float progress, int sec, int total, bool paus
   if (paused) cv.fillTriangle(16, 52, 16, 64, 25, 58, BG);
   else { cv.fillRect(14, 53, 4, 11, BG); cv.fillRect(21, 53, 4, 11, BG); }
   // volume meter on the right
-  int v = volume * 60 / 255;
+  int v = volLevel() * 60 / 15;
   cv.fillRoundRect(217, 28, 8, 60, 3, CARD);
   cv.fillRect(217, 88 - v, 8, v, CYAN_);
   text("vol", 212, 92, DIM);
@@ -489,8 +497,8 @@ void play(const Item& it) {
           long to = (long)src->getPos() + (k.right ? 40000 : -40000);
           src->seek(constrain(to, 0L, (long)src->getSize() - 1), SEEK_SET);
         }
-        if (k.up) volume = min(255, volume + 15);
-        if (k.down) volume = max(0, volume - 15);
+        if (k.up) stepVolume(1);
+        if (k.down) stepVolume(-1);
         M5Cardputer.Speaker.setVolume(volume);
       }
       if (quit) break;
@@ -886,7 +894,7 @@ void settings() {
     String rows[] = {
       "Brightness   " + String(bright),
       "Screen off   " + (sleepSec ? String(sleepSec) + " s" : String("never")),
-      "Volume       " + String(volume),
+      "Volume       " + String(volLevel()) + " / 15",
       "Mic boost    " + String(gain) + "x",
       String("Color        ") + ANAMES[accent],
       String("Time zone    ") + ZNAMES[zone],
@@ -920,7 +928,7 @@ void settings() {
         while (i < 4 && SLEEPS[i] != sleepSec) i++;
         sleepSec = SLEEPS[(i + d + 5) % 5];
       }
-      if (d && sel == 2) M5Cardputer.Speaker.setVolume(volume = constrain(volume + d * 15, 0, 255));
+      if (d && sel == 2) { stepVolume(d); M5Cardputer.Speaker.setVolume(volume); }
       if (d && sel == 3) gain = constrain(gain + d, 1, 8);
       if (d && sel == 4) accent = (accent + d + 4) % 4;
       if (d && sel == 5) zone = (zone + d + 5) % 5;
@@ -1153,8 +1161,8 @@ void nowPlaying() {
         prefs.putBool("shuf", shuffled);
         musicSend(M_SHUF);
       }
-      if (k.up) volume = min(255, volume + 15);
-      if (k.down) volume = max(0, volume - 15);
+      if (k.up) stepVolume(1);
+      if (k.down) stepVolume(-1);
       M5Cardputer.Speaker.setVolume(volume);
     }
     if (!leave && millis() - drawn > 150) {
@@ -1533,7 +1541,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "1.7"
+#define BREE_VERSION "1.7.1"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2289,7 +2297,7 @@ void setup() {
   M5Cardputer.begin(cfg, true);
   prefs.begin("advos");
   rot = prefs.getInt("rot2", (prefs.getInt("rot", 1) + 3) % 4);
-  volume = prefs.getInt("vol", 180);
+  volume = prefs.getInt("vol", 150);
   bright = prefs.getInt("bri", 130);
   sleepSec = prefs.getInt("slp", 60);
   gain = prefs.getInt("gain", 4);
@@ -2348,8 +2356,8 @@ void loop() {
       if (k.c == 'p') openPlayer();
       if (k.c == ' ' && mActive) mPaused = !mPaused;
       if (k.c == 'x') musicStop();
-      if (k.up) volume = min(255, volume + 15);
-      if (k.down) volume = max(0, volume - 15);
+      if (k.up) stepVolume(1);
+      if (k.down) stepVolume(-1);
       if (k.up || k.down) M5Cardputer.Speaker.setVolume(volume);
       if (k.c == 'r') {
         if (!prefs.isKey("wname")) toast("Set up Weather first", UI_GOLD);
