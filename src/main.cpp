@@ -36,8 +36,40 @@ int volLevel() {   // 0 to 15
 void stepVolume(int d) { volume = VOLS[constrain(volLevel() + d, 0, 15)]; }
 
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3); }
-const uint16_t BG = rgb(14, 14, 28), CARD = rgb(34, 34, 62), DIM = rgb(140, 140, 175),
-               UI_PINK = rgb(255, 80, 140), CYAN_ = rgb(60, 210, 240), LIME = rgb(130, 230, 110), UI_GOLD = rgb(255, 195, 70);
+uint16_t BG, CARD, DIM, UI_PINK, UI_GOLD, CYAN_, LIME, UI_PURPLE, UI_BLUE, UI_ORANGE, UI_SAND, UI_MINT;
+
+struct Theme { const char* name; uint16_t bg, card, dim, c[9]; };
+// c: pink, gold, cyan, lime, purple, blue, orange, sand, mint
+const Theme THEMES[] = {
+  {"Classic",  rgb(14, 14, 28), rgb(34, 34, 62), rgb(140, 140, 175),
+   {rgb(255, 80, 140), rgb(255, 195, 70), rgb(60, 210, 240), rgb(130, 230, 110), rgb(180, 130, 255),
+    rgb(100, 170, 255), rgb(255, 140, 90), rgb(240, 215, 120), rgb(120, 225, 200)}},
+  {"Graphite", rgb(18, 18, 20), rgb(48, 48, 52), rgb(140, 140, 146),
+   {rgb(200, 200, 206), rgb(228, 228, 232), rgb(180, 186, 194), rgb(214, 218, 214), rgb(188, 186, 200),
+    rgb(168, 176, 190), rgb(206, 198, 192), rgb(236, 232, 222), rgb(194, 208, 204)}},
+  {"Berry",    rgb(32, 10, 28), rgb(66, 24, 56), rgb(190, 135, 170),
+   {rgb(255, 90, 160), rgb(255, 170, 190), rgb(235, 130, 235), rgb(255, 140, 200), rgb(200, 130, 255),
+    rgb(170, 150, 255), rgb(255, 130, 130), rgb(255, 200, 215), rgb(230, 160, 220)}},
+  {"Ocean",    rgb(6, 20, 34), rgb(16, 44, 68), rgb(120, 160, 190),
+   {rgb(90, 190, 255), rgb(150, 225, 240), rgb(50, 215, 225), rgb(100, 235, 200), rgb(140, 165, 255),
+    rgb(80, 160, 245), rgb(110, 205, 220), rgb(190, 230, 225), rgb(130, 240, 220)}},
+  {"Forest",   rgb(12, 24, 16), rgb(30, 52, 36), rgb(135, 165, 135),
+   {rgb(240, 150, 130), rgb(225, 200, 100), rgb(125, 205, 165), rgb(160, 225, 100), rgb(175, 190, 130),
+    rgb(120, 185, 170), rgb(230, 160, 90), rgb(215, 205, 150), rgb(145, 230, 170)}},
+  {"Sunset",   rgb(34, 14, 20), rgb(68, 32, 40), rgb(190, 145, 140),
+   {rgb(255, 100, 110), rgb(255, 190, 80), rgb(255, 150, 120), rgb(255, 215, 110), rgb(220, 130, 200),
+    rgb(255, 130, 160), rgb(255, 140, 60), rgb(250, 215, 160), rgb(255, 175, 140)}},
+  {"Lavender", rgb(22, 18, 40), rgb(48, 40, 78), rgb(160, 150, 195),
+   {rgb(240, 150, 215), rgb(245, 210, 160), rgb(160, 190, 255), rgb(185, 230, 190), rgb(190, 155, 255),
+    rgb(150, 165, 250), rgb(240, 170, 180), rgb(225, 210, 245), rgb(170, 220, 230)}},
+};
+const int THEME_COUNT = sizeof(THEMES) / sizeof(THEMES[0]);
+void applyTheme(int i) {
+  const Theme& t = THEMES[constrain(i, 0, THEME_COUNT - 1)];
+  BG = t.bg; CARD = t.card; DIM = t.dim;
+  uint16_t* dst[] = {&UI_PINK, &UI_GOLD, &CYAN_, &LIME, &UI_PURPLE, &UI_BLUE, &UI_ORANGE, &UI_SAND, &UI_MINT};
+  for (int k = 0; k < 9; k++) *dst[k] = t.c[k];
+}
 
 int bright = 130, sleepSec = 60, gain = 4, accent = 0, zone = 0;
 String ssid, wpass;
@@ -607,7 +639,7 @@ void library(bool notes) {
     if (redraw || millis() - drawn > 5000) {
       redraw = false;
       drawn = millis();
-      frame(notes ? "Notepad" : "Voice memos", accent, "Enter open  R rename  Del  ` back");
+      frame(notes ? "Notepad" : "Recorder", accent, "Enter open  R rename  Del  ` back");
       int total = items.size() + 1, top = max(0, sel - 4);
       for (int i = top; i < total && i < top + 5; i++) {
         int y = 27 + (i - top) * 19;
@@ -885,9 +917,6 @@ void transfer() {
 }
 
 // ---------- settings ----------
-const uint16_t ACCENTS[] = {CYAN_, UI_PINK, LIME, UI_GOLD};
-const char* ANAMES[] = {"Cyan", "Pink", "Lime", "Gold"};
-
 void settings() {
   int sel = 0;
   while (true) {
@@ -896,17 +925,17 @@ void settings() {
       "Screen off   " + (sleepSec ? String(sleepSec) + " s" : String("never")),
       "Volume       " + String(volLevel()) + " / 15",
       "Mic boost    " + String(gain) + "x",
-      String("Color        ") + ANAMES[accent],
+      String("Theme        ") + THEMES[accent].name,
       String("Time zone    ") + ZNAMES[zone],
       String("Clock        ") + (h12 ? "12h" : "24h"),
       "Wi-Fi name   " + ssid.substring(0, 20),
       "Wi-Fi pass   " + String(wpass.length() ? "******" : ""),
       "Sync clock now",
       "Reset settings"};
-    frame("Settings", ACCENTS[accent], ", / change  Enter edit  ` back");
+    frame("Settings", CYAN_, ", / change  Enter edit  ` back");
     int top = sel > 9 ? 1 : 0;   // scroll to reach the last row
     for (int i = 0; i < 10; i++) {
-      if (i + top == sel) cv.fillRoundRect(8, 26 + i * 9, 224, 10, 3, ACCENTS[accent]);
+      if (i + top == sel) cv.fillRoundRect(8, 26 + i * 9, 224, 10, 3, CYAN_);
       text(rows[i + top], 14, 27 + i * 9, i + top == sel ? BG : WHITE);
     }
     show();
@@ -914,7 +943,7 @@ void settings() {
       int d = k.right - k.left;
       if (k.esc) {
         prefs.putInt("bri", bright); prefs.putInt("slp", sleepSec); prefs.putInt("vol", volume);
-        prefs.putInt("gain", gain); prefs.putInt("acc", accent); prefs.putInt("zone", zone);
+        prefs.putInt("gain", gain); prefs.putInt("theme", accent); prefs.putInt("zone", zone);
         prefs.putBool("h12", h12); prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
         setenv("TZ", ZONES[zone], 1);
         tzset();
@@ -930,7 +959,7 @@ void settings() {
       }
       if (d && sel == 2) { stepVolume(d); M5Cardputer.Speaker.setVolume(volume); }
       if (d && sel == 3) gain = constrain(gain + d, 1, 8);
-      if (d && sel == 4) accent = (accent + d + 4) % 4;
+      if (d && sel == 4) applyTheme(accent = (accent + d + THEME_COUNT) % THEME_COUNT);
       if (d && sel == 5) zone = (zone + d + 5) % 5;
       if (d && sel == 6) h12 = !h12;
       if (k.enter && sel == 10 && confirmDelete("Reset all settings?")) {
@@ -996,7 +1025,7 @@ std::vector<int> makeOrder(int count, int first, int& pos) {
   return o;
 }
 void drawRecord(const String& path, float progress, bool paused, float angle, int num, int total) {
-  uint16_t a = rgb(180, 130, 255);
+  uint16_t a = UI_PURPLE;
   frame(paused ? "Paused" : "Music", a, ",/ track  x stop  s mix  ` back");
   cv.fillCircle(50, 66, 36, BLACK);
   for (int r = 32; r > 16; r -= 5) cv.drawCircle(50, 66, r, CARD);
@@ -1202,11 +1231,11 @@ void music() {
     int total = 1 + dirs.size() + files.size(), nd = dirs.size();
     if (millis() - drawn > 3000) {
       drawn = millis();
-      frame(dir == "/music" ? String("Music") : baseName(dir).substring(0, 14), rgb(180, 130, 255),
+      frame(dir == "/music" ? String("Music") : baseName(dir).substring(0, 14), UI_PURPLE,
             shuffled ? "p player  s shuffle: ON  ` back" : "p player  s shuffle: off  ` back");
       for (int i = max(0, sel - 4), y = 27; i < total && y < 115; i++, y += 19) {
         String label = i == 0 ? String("> Play all") : i <= nd ? "[" + baseName(dirs[i - 1]) + "]" : baseName(files[i - 1 - nd]);
-        cv.fillRoundRect(8, y, 224, 17, 5, i == sel ? rgb(180, 130, 255) : CARD);
+        cv.fillRoundRect(8, y, 224, 17, 5, i == sel ? UI_PURPLE : CARD);
         text(label.substring(0, 35), 14, y + 5, i == sel ? BG : WHITE);
       }
       show();
@@ -1541,7 +1570,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "1.7.1"
+#define BREE_VERSION "1.8"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2169,19 +2198,19 @@ void sprout(int x, int y, bool asleep, bool worried, bool rain) {
 }
 void dashboard() {
   cv.fillSprite(BG);
-  cv.drawRoundRect(0, 0, 240, 135, 8, ACCENTS[accent]);
-  cv.drawRoundRect(1, 1, 238, 133, 7, ACCENTS[accent]);
+  cv.drawRoundRect(0, 0, 240, 135, 8, CYAN_);
+  cv.drawRoundRect(1, 1, 238, 133, 7, CYAN_);
   int hour = -1;
   if (clockSet()) {
     String t = stamp(h12 ? "%I:%M" : "%H:%M");
     if (h12 && t[0] == '0') t.remove(0, 1);
     text(t, 12, 12, WHITE, 4);
     if (h12) text(stamp("%p"), 16 + t.length() * 24, 33, DIM);
-    text(stamp("%A, %b %d"), 13, 49, ACCENTS[accent]);
+    text(stamp("%A, %b %d"), 13, 49, CYAN_);
     hour = stamp("%H").toInt();
   } else {
     text("Hi there!", 12, 18, WHITE, 3);
-    text(syncing ? "Getting the time..." : "Welcome to BreeOS", 13, 49, ACCENTS[accent]);
+    text(syncing ? "Getting the time..." : "Welcome to BreeOS", 13, 49, CYAN_);
   }
 
   // weather card
@@ -2234,15 +2263,14 @@ void dashboard() {
 }
 
 void home(int sel) {
-  frame("BreeOS", ACCENTS[accent], ", left    ` home    right /");
-  const char* names[] = {"Voice", "Notepad", "Music", "Transfer", "Settings", "Weather", "System", "Files", "Photos"};
-  const uint16_t cols[] = {UI_PINK, UI_GOLD, rgb(180, 130, 255), LIME, CYAN_, rgb(100, 170, 255), rgb(255, 140, 90), rgb(240, 215, 120), rgb(120, 225, 200)};
+  frame("BreeOS", CYAN_, ", left    ` home    right /");
+  const char* names[] = {"Recorder", "Notepad", "Music", "Transfer", "Settings", "Weather", "System", "Files", "Photos"};
+  const uint16_t cols[] = {UI_PINK, UI_GOLD, UI_PURPLE, LIME, CYAN_, UI_BLUE, UI_ORANGE, UI_SAND, UI_MINT};
   uint16_t c = cols[sel];
   cv.fillRoundRect(30, 26, 180, 83, 12, c);
-  if (sel == 0) {            // microphone
-    cv.fillRoundRect(111, 33, 18, 30, 9, BG);
-    cv.fillRect(118, 64, 4, 9, BG);
-    cv.fillRect(108, 73, 24, 4, BG);
+  if (sel == 0) {            // sound wave
+    const int bars[] = {12, 24, 40, 28, 44, 20, 12};
+    for (int k = 0; k < 7; k++) cv.fillRoundRect(90 + k * 9, 56 - bars[k] / 2, 6, bars[k], 3, BG);
   } else if (sel == 1) {     // notepad
     cv.fillRoundRect(103, 32, 34, 46, 5, BG);
     for (int y = 41; y <= 65; y += 8) cv.fillRect(109, y, 22, 3, c);
@@ -2277,12 +2305,18 @@ void home(int sel) {
     cv.fillCircle(132, 47, 5, c);
     cv.fillTriangle(99, 72, 115, 50, 131, 72, c);
     cv.fillTriangle(118, 72, 129, 58, 141, 72, c);
-  } else {                   // sliders
-    for (int k = 0; k < 3; k++) {
-      int y = 40 + k * 15;
-      cv.fillRoundRect(94, y - 2, 52, 4, 2, BG);
-      cv.fillCircle(k == 1 ? 133 : 107 + k * 3, y, 6, BG);
+  } else {                   // cogwheel
+    for (int k = 0; k < 8; k++) {
+      float t = k * 0.7854f, in = 0.30f, out = 0.19f;   // half-width of each tooth at base and tip
+      int ax = 120 + roundf(cosf(t - in) * 16), ay = 56 + roundf(sinf(t - in) * 16);
+      int bx = 120 + roundf(cosf(t + in) * 16), by = 56 + roundf(sinf(t + in) * 16);
+      int cx = 120 + roundf(cosf(t + out) * 24), cy = 56 + roundf(sinf(t + out) * 24);
+      int dx = 120 + roundf(cosf(t - out) * 24), dy = 56 + roundf(sinf(t - out) * 24);
+      cv.fillTriangle(ax, ay, bx, by, cx, cy, BG);
+      cv.fillTriangle(ax, ay, cx, cy, dx, dy, BG);
     }
+    cv.fillCircle(120, 56, 18, BG);
+    cv.fillCircle(120, 56, 7, c);
   }
   text(names[sel], 120 - strlen(names[sel]) * 6, 87, BG, 2);
   text("<", 11, 60, c, 2);
@@ -2301,7 +2335,8 @@ void setup() {
   bright = prefs.getInt("bri", 130);
   sleepSec = prefs.getInt("slp", 60);
   gain = prefs.getInt("gain", 4);
-  accent = prefs.getInt("acc", 0);
+  accent = constrain(prefs.getInt("theme", 0), 0, THEME_COUNT - 1);
+  applyTheme(accent);
   zone = prefs.getInt("zone", 0);
   h12 = prefs.getBool("h12", false);
   ssid = prefs.getString("ssid", "");
