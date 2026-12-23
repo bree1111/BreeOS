@@ -32,7 +32,7 @@ BreeOS brings together voice recording, music playback, note-taking, photo viewi
 
 ## Installation
 
-BreeOS is currently in beta. Precompiled firmware binaries are available under [Releases](https://github.com/bree1111/BreeOS/releases).
+BreeOS is currently in beta. Precompiled firmware binaries are available under [Releases](https://github.com/bree1111/BreeOS/tree/main/releases).
 
 ### Install with M5Launcher
 
