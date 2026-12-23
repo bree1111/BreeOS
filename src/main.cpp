@@ -48,6 +48,27 @@ String stamp(const char* fmt, time_t t = 0) {
   return r;
 }
 
+// music runs in the background; these are used all over
+volatile bool mActive = false, mPaused = false;
+bool mWasActive = false;
+void musicStop();
+void musicPoll();
+
+// The library leaves the audio chip powered on the Cardputer ADV, which can hum in
+// headphones after recording. Shut the chip down whenever nothing is playing.
+void audioOff() {
+  mWasActive = false;
+  M5Cardputer.Speaker.end();
+  auto reg = [](uint8_t r, uint8_t v) { M5.In_I2C.writeRegister8(0x18, r, v, 100000); };
+  reg(0x32, 0x00);   // mute
+  reg(0x12, 0x02);   // DAC off
+  reg(0x13, 0x00);   // headphone driver off
+  reg(0x0D, 0xFC);   // analog power off
+  reg(0x00, 0x1F);   // reset
+  delay(20);
+  reg(0x00, 0x00);
+}
+
 bool mountSD() {
   // the LoRa cap shares the SD card's SPI bus: hold its chip select high so it stays quiet
   pinMode(5, OUTPUT);
@@ -160,6 +181,7 @@ std::vector<Key> readKeys(bool typing) {
   M5Cardputer.update();
   pollSync();
   pollBattery();
+  musicPoll();
   if (M5Cardputer.BtnA.wasClicked()) saveShot();
   // screen off after 60 s without a key press; the key that wakes it does nothing else
   static uint32_t lastKey = 0;
@@ -326,9 +348,9 @@ void record() {
   File f = SD.open(path, FILE_WRITE);
   if (!f) { shine_close(enc); return toast("Can't write to SD", UI_PINK); }
 
-  M5Cardputer.Speaker.end();
+  musicStop();
   if (!M5Cardputer.Mic.begin()) {
-    f.close(); shine_close(enc); M5Cardputer.Speaker.begin();
+    f.close(); shine_close(enc); audioOff();
     return toast("Mic failed to start", UI_PINK);
   }
   uint32_t start = millis(), drawn = 0, count = 0;
@@ -375,8 +397,7 @@ void record() {
   if (n > 0) f.write(d, n);
   shine_close(enc);
   f.close();
-  M5Cardputer.Speaker.begin();
-  M5Cardputer.Speaker.setVolume(volume);
+  audioOff();
   toast(bad ? "SD write failed" : batCrit ? "Low battery: memo saved" : "Memo saved", bad ? UI_PINK : LIME);
 }
 
@@ -449,6 +470,9 @@ void drawTape(const String& title, float progress, int sec, int total, bool paus
 }
 
 void play(const Item& it) {
+  musicStop();
+  M5Cardputer.Speaker.begin();
+  M5Cardputer.Speaker.setVolume(volume);
   auto* src = new AudioFileSourceSD(it.path.c_str());
   auto* out = new Out();
   auto* mp3 = new AudioGeneratorMP3();
@@ -485,6 +509,7 @@ void play(const Item& it) {
     M5Cardputer.Speaker.stop();
     prefs.putInt("vol", volume);
   } else toast("Can't play that file", UI_PINK);
+  audioOff();
   delete mp3; delete out; delete src;
 }
 
@@ -826,6 +851,7 @@ void makeFolder() {
   goBack(d, !ok);
 }
 void transfer() {
+  musicStop();
   if (!sdOk && !mountSD()) return toast("SD card not detected", UI_PINK);
   if (!connectWifi()) return;
   pin = String(100000 + esp_random() % 900000);
@@ -963,7 +989,7 @@ std::vector<int> makeOrder(int count, int first, int& pos) {
 }
 void drawRecord(const String& path, float progress, bool paused, float angle, int num, int total) {
   uint16_t a = rgb(180, 130, 255);
-  frame(paused ? "Paused" : "Music", a, ",/ track  [] seek  s mix  ` stop");
+  frame(paused ? "Paused" : "Music", a, ",/ track  x stop  s mix  ` back");
   cv.fillCircle(50, 66, 36, BLACK);
   for (int r = 32; r > 16; r -= 5) cv.drawCircle(50, 66, r, CARD);
   cv.fillCircle(50, 66, 13, a);
@@ -981,83 +1007,182 @@ void drawRecord(const String& path, float progress, bool paused, float angle, in
   cv.fillRoundRect(14, 108, max(6, (int)(212 * progress)), 6, 3, a);
   show();
 }
-// returns 1 = next, -1 = previous, 0 = stop, 2 = couldn't play
-int playTrack(const std::vector<String>& list, std::vector<int>& order, int& pos) {
-  String path = list[order[pos]], l = lower(path);
-  auto* src = new AudioFileSourceSD(path.c_str());
-  auto* out = new Out();
-  bool mp3 = l.endsWith(".mp3"), wav = l.endsWith(".wav");
-  AudioGenerator* gen;
-  if (mp3) gen = new AudioGeneratorMP3();
-  else if (wav) gen = new AudioGeneratorWAV();
-  else if (l.endsWith(".flac")) gen = new AudioGeneratorFLAC();
-  else gen = new AudioGeneratorAAC();
-  if (mp3) {   // jump over the ID3 tag, which can hold large cover art
-    uint8_t h[10];
-    if (src->read(h, 10) == 10 && !memcmp(h, "ID3", 3))
-      src->seek(10 + ((h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9]), SEEK_SET);
-    else src->seek(0, SEEK_SET);
+// The decoder runs in its own task, so music continues on other screens.
+enum { M_START = 1, M_STOP, M_NEXT, M_PREV, M_FWD, M_BACK, M_SHUF };
+QueueHandle_t musicQ;
+SemaphoreHandle_t musicLock;
+std::vector<String> mList;
+std::vector<int> mOrder;
+int mPos = 0;
+volatile int mNum = 0, mTotal = 0;
+volatile float mProgress = 0;
+volatile bool mAck = false;
+String mPath;
+Out musicOut;                      // static, so its buffers outlive each track
+AudioFileSourceSD* mSrc = nullptr;
+AudioGenerator* mGen = nullptr;
+
+String nowPath() {
+  xSemaphoreTake(musicLock, portMAX_DELAY);
+  String p = mPath;
+  xSemaphoreGive(musicLock);
+  return p;
+}
+String songTitle(const String& path) {
+  String n = baseName(path);
+  return n.substring(0, n.lastIndexOf('.'));
+}
+void closeTrack(bool cutSound) {
+  if (mGen) {
+    if (mGen->isRunning()) mGen->stop();
+    delete mGen;
+    mGen = nullptr;
   }
-  int result = 1;
-  if (src->isOpen() && gen->begin(src, out)) {
-    bool paused = false, done = false;
-    uint32_t drawn = 0;
-    float angle = 0;
-    while (!done && gen->isRunning()) {
-      for (auto& k : readKeys(false)) {
-        drawn = 0;
-        if (k.enter || k.esc || k.del) { result = 0; done = true; }
-        if (k.right) { result = 1; done = true; }
-        if (k.left) { result = -1; done = true; }
-        if (k.c == ' ') paused = !paused;
-        if (k.c == 's') {
-          shuffled = !shuffled;
-          prefs.putBool("shuf", shuffled);
-          order = makeOrder(list.size(), order[pos], pos);
+  delete mSrc;
+  mSrc = nullptr;
+  if (cutSound) M5Cardputer.Speaker.stop();
+}
+bool openTrack() {
+  for (int tries = 0; tries < 3 && mPos >= 0 && mPos < (int)mOrder.size(); tries++, mPos++) {
+    String path = mList[mOrder[mPos]], l = lower(path);
+    mSrc = new AudioFileSourceSD(path.c_str());
+    bool mp3 = l.endsWith(".mp3");
+    if (mp3) mGen = new AudioGeneratorMP3();
+    else if (l.endsWith(".wav")) mGen = new AudioGeneratorWAV();
+    else if (l.endsWith(".flac")) mGen = new AudioGeneratorFLAC();
+    else mGen = new AudioGeneratorAAC();
+    if (mp3) {   // jump over the ID3 tag, which can hold large cover art
+      uint8_t h[10];
+      if (mSrc->read(h, 10) == 10 && !memcmp(h, "ID3", 3))
+        mSrc->seek(10 + ((h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9]), SEEK_SET);
+      else mSrc->seek(0, SEEK_SET);
+    }
+    if (mSrc->isOpen() && mGen->begin(mSrc, &musicOut)) {
+      xSemaphoreTake(musicLock, portMAX_DELAY);
+      mPath = path;
+      xSemaphoreGive(musicLock);
+      mNum = mPos + 1;
+      mTotal = mOrder.size();
+      mProgress = 0;
+      return true;
+    }
+    closeTrack(false);
+  }
+  return false;
+}
+void musicTask(void*) {
+  for (;;) {
+    uint8_t cmd = 0;
+    if (xQueueReceive(musicQ, &cmd, mActive ? 0 : portMAX_DELAY)) {
+      if (cmd == M_START) { mActive = openTrack(); mAck = true; }
+      else if (cmd == M_STOP) { closeTrack(true); mActive = false; mAck = true; }
+      else if (mActive && (cmd == M_NEXT || cmd == M_PREV)) {
+        closeTrack(true);
+        mPos = cmd == M_NEXT ? mPos + 1 : max(0, mPos - 1);
+        mPaused = false;
+        mActive = openTrack();
+      } else if (mActive && mSrc && (cmd == M_FWD || cmd == M_BACK)) {
+        String l = lower(mPath);
+        bool wav = l.endsWith(".wav");
+        if (wav || l.endsWith(".mp3")) {
+          long step = wav ? 882000 : 160000;
+          long to = (long)mSrc->getPos() + (cmd == M_FWD ? step : -step);
+          mSrc->seek(constrain(to, wav ? 44L : 0L, (long)mSrc->getSize() - 1), SEEK_SET);
         }
-        if ((k.c == '[' || k.c == ']') && (mp3 || wav)) {
-          long step = wav ? 882000 : 160000;   // roughly 5-10 seconds
-          long to = (long)src->getPos() + (k.c == ']' ? step : -step);
-          src->seek(constrain(to, wav ? 44L : 0L, (long)src->getSize() - 1), SEEK_SET);
-        }
-        if (k.up) volume = min(255, volume + 15);
-        if (k.down) volume = max(0, volume - 15);
-        M5Cardputer.Speaker.setVolume(volume);
-      }
-      if (done) break;
-      if (paused) delay(10);
-      else if (!gen->loop()) break;
-      if (millis() - drawn > 150) {
-        drawn = millis();
-        if (!paused) angle += 0.5f;
-        float p = src->getSize() ? (float)src->getPos() / src->getSize() : 0;
-        drawRecord(path, p, paused, angle, pos + 1, list.size());
+      } else if (mActive && cmd == M_SHUF) {
+        mOrder = makeOrder(mList.size(), mOrder[mPos], mPos);
+        mNum = mPos + 1;
       }
     }
-    if (done) M5Cardputer.Speaker.stop();
-    gen->stop();
-    while (!done && M5Cardputer.Speaker.isPlaying()) delay(5);
-    M5Cardputer.Speaker.stop();
-  } else {
-    result = 2;
-    toast("Can't play this one", UI_PINK);
+    if (!mActive) continue;
+    if (mPaused) { vTaskDelay(10); continue; }
+    if (mGen && mGen->loop()) {
+      if (mSrc->getSize()) mProgress = (float)mSrc->getPos() / mSrc->getSize();
+    } else {
+      closeTrack(false);
+      mPos++;
+      mActive = openTrack();
+    }
+    vTaskDelay(1);
   }
-  delete gen; delete out; delete src;
-  return result;
 }
-void playQueue(const std::vector<String>& list, int first) {
-  if (list.empty()) return toast("No music here", UI_PINK);
-  int pos, failed = 0;
-  auto order = makeOrder(list.size(), first, pos);
-  while (pos >= 0 && pos < (int)order.size()) {
-    int r = playTrack(list, order, pos);
-    if (r == 0) break;
-    if (r == 2) { if (++failed >= 3) break; r = 1; }
-    else failed = 0;
-    pos = max(0, pos + r);
+void musicSend(uint8_t cmd) { xQueueSend(musicQ, &cmd, portMAX_DELAY); }
+void musicStop() {
+  if (mActive) {
+    mAck = false;
+    musicSend(M_STOP);
+    while (!mAck) delay(5);
+  }
+  audioOff();
+}
+void musicPlay(const std::vector<String>& list, int first) {
+  musicStop();
+  mList = list;                  // safe: the task is idle
+  mOrder = makeOrder(list.size(), first, mPos);
+  mPaused = false;
+  M5Cardputer.Speaker.begin();   // from this task, so the I2C bus isn't shared
+  M5Cardputer.Speaker.setVolume(volume);
+  mWasActive = true;
+  mAck = false;
+  musicSend(M_START);
+  while (!mAck) delay(5);
+}
+void musicPoll() {
+  static String remembered;
+  if (mActive) {
+    String p = nowPath();
+    if (p != remembered) { remembered = p; prefs.putString("lastp", p); }
+  } else if (mWasActive && !M5Cardputer.Speaker.isPlaying()) audioOff();
+}
+void nowPlaying() {
+  uint32_t drawn = 0;
+  float angle = 0;
+  bool leave = false;
+  while (mActive && !leave) {
+    for (auto& k : readKeys(false)) {
+      drawn = 0;
+      if (k.enter || k.esc || k.del) leave = true;
+      if (k.c == 'x') { musicStop(); leave = true; }
+      if (k.c == ' ') mPaused = !mPaused;
+      if (k.right) musicSend(M_NEXT);
+      if (k.left) musicSend(M_PREV);
+      if (k.c == ']') musicSend(M_FWD);
+      if (k.c == '[') musicSend(M_BACK);
+      if (k.c == 's') {
+        shuffled = !shuffled;
+        prefs.putBool("shuf", shuffled);
+        musicSend(M_SHUF);
+      }
+      if (k.up) volume = min(255, volume + 15);
+      if (k.down) volume = max(0, volume - 15);
+      M5Cardputer.Speaker.setVolume(volume);
+    }
+    if (!leave && millis() - drawn > 150) {
+      drawn = millis();
+      if (!mPaused) angle += 0.5f;
+      drawRecord(nowPath(), mProgress, mPaused, angle, mNum, mTotal);
+    }
+    delay(10);
   }
   prefs.putInt("vol", volume);
 }
+void playQueue(const std::vector<String>& list, int first) {
+  if (list.empty()) return toast("No music here", UI_PINK);
+  musicPlay(list, first);
+  if (!mActive) { audioOff(); return toast("Can't play that", UI_PINK); }
+  nowPlaying();
+}
+// from the home screen: show the player, or start the last song again
+void openPlayer() {
+  if (mActive) return nowPlaying();
+  String last = prefs.getString("lastp", "");
+  if (!last.length() || !SD.exists(last)) return toast("Pick a song in Music", UI_GOLD);
+  std::vector<String> dirs, files;
+  readDir(last.substring(0, last.lastIndexOf('/')), dirs, files);
+  for (int i = 0; i < (int)files.size(); i++)
+    if (files[i] == last) return playQueue(files, i);
+}
+
 void music() {
   if (!sdOk && !mountSD()) return toast("SD card not detected", UI_PINK);
   String dir = "/music";
@@ -1070,7 +1195,7 @@ void music() {
     if (millis() - drawn > 3000) {
       drawn = millis();
       frame(dir == "/music" ? String("Music") : baseName(dir).substring(0, 14), rgb(180, 130, 255),
-            shuffled ? "s shuffle: ON     ` back" : "s shuffle: off    ` back");
+            shuffled ? "p player  s shuffle: ON  ` back" : "p player  s shuffle: off  ` back");
       for (int i = max(0, sel - 4), y = 27; i < total && y < 115; i++, y += 19) {
         String label = i == 0 ? String("> Play all") : i <= nd ? "[" + baseName(dirs[i - 1]) + "]" : baseName(files[i - 1 - nd]);
         cv.fillRoundRect(8, y, 224, 17, 5, i == sel ? rgb(180, 130, 255) : CARD);
@@ -1089,6 +1214,7 @@ void music() {
       if (k.up) sel = (sel + total - 1) % total;
       if (k.down) sel = (sel + 1) % total;
       if (k.c == 's') { shuffled = !shuffled; prefs.putBool("shuf", shuffled); }
+      if (k.c == 'p') openPlayer();
       if (k.enter) {
         if (sel == 0) {
           std::vector<String> all;
@@ -1407,7 +1533,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "1.6"
+#define BREE_VERSION "1.7"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -1874,6 +2000,7 @@ void fileManager() {
         if (m >= 0) act = menu[m];
       }
       if (!act.length()) continue;
+      if (act == "Delete" || act == "Rename" || act == "Paste") musicStop();
       if (act == "Open") {
         if (sel < nd) { dir = cur; sel = 0; }
         else openFile(cur, files);
@@ -1938,29 +2065,96 @@ void miniSky(int x, int y, int code, bool day) {
   }
 }
 // Sprout, the home screen buddy
+int sproutAct = 0;           // 1 pet, 2 snack, 3 jump, 4 chat
+uint32_t sproutUntil = 0;
+String sproutSays;
+void sproutDo(int act) {
+  sproutAct = act;
+  sproutUntil = millis() + 2500;
+  if (act == 1) {
+    int love = prefs.getInt("love", 0) + 1;
+    prefs.putInt("love", love);
+    sproutSays = love == 25 ? "Look, I bloomed!" : love < 25 ? "Hehe, that tickles!" : "I like you too!";
+  } else if (act == 2) sproutSays = "Nom nom! Yummy cookie";
+  else if (act == 3) sproutSays = "Wheee!";
+  else {
+    const char* lines[] = {"Had any water lately?", "Record me a secret!", "You're doing great.",
+                           "Stretch break?", "Play me a song?", "Write that idea down!",
+                           "I grew a new leaf. Maybe.", "Hi! I was thinking of you."};
+    sproutSays = lines[esp_random() % 8];
+  }
+}
+void heart(int x, int y) {
+  cv.fillCircle(x - 2, y, 2, UI_PINK);
+  cv.fillCircle(x + 2, y, 2, UI_PINK);
+  cv.fillTriangle(x - 4, y + 1, x + 4, y + 1, x, y + 5, UI_PINK);
+}
 void sprout(int x, int y, bool asleep, bool worried, bool rain) {
+  int act = millis() < sproutUntil ? sproutAct : 0;
+  bool music = mActive, dancing = mActive && !mPaused;
+  if (music || act) asleep = false;
   uint16_t body = rgb(150, 235, 170);
-  int bob = (millis() / 700) % 2;
-  y += bob;
+  uint32_t t = millis();
+  y += (t / 700) % 2;
+  if (dancing) {
+    x += (int)(sinf(t / 160.0f) * 4);
+    y -= (int)(fabsf(sinf(t / 160.0f)) * 3);
+  }
+  if (act == 3) y -= (int)(fabsf(sinf(t / 130.0f)) * 9);
   cv.fillRect(x - 1, y - 24, 3, 7, LIME);
   cv.fillEllipse(x + 7, y - 24, 7, 4, LIME);
+  if (prefs.getInt("love", 0) >= 25) {   // flower, earned with pets
+    for (int k = 0; k < 5; k++) cv.fillCircle(x + (int)(cosf(k * 1.257f) * 4), y - 25 + (int)(sinf(k * 1.257f) * 4), 3, UI_PINK);
+    cv.fillCircle(x, y - 25, 2, UI_GOLD);
+  }
   cv.fillCircle(x, y, 19, body);
-  if (asleep || millis() % 4000 < 200) {
+  // eyes
+  bool happy = act == 1 || (dancing && (t / 1800) % 2);
+  if (happy) {
+    for (int ex : {x - 7, x + 7}) {
+      cv.drawLine(ex - 3, y - 2, ex, y - 5, BG);
+      cv.drawLine(ex, y - 5, ex + 3, y - 2, BG);
+    }
+  } else if (asleep || t % 4000 < 200) {
     cv.fillRect(x - 10, y - 3, 6, 2, BG);
     cv.fillRect(x + 5, y - 3, 6, 2, BG);
   } else {
-    cv.fillCircle(x - 7, y - 3, 3, BG);
-    cv.fillCircle(x + 7, y - 3, 3, BG);
-    cv.fillCircle(x - 6, y - 4, 1, WHITE);
-    cv.fillCircle(x + 8, y - 4, 1, WHITE);
+    int look = (t / 5000) % 3 - 1;   // glances around
+    cv.fillCircle(x - 7 + look, y - 3, 3, BG);
+    cv.fillCircle(x + 7 + look, y - 3, 3, BG);
+    cv.fillCircle(x - 6 + look, y - 4, 1, WHITE);
+    cv.fillCircle(x + 8 + look, y - 4, 1, WHITE);
   }
   cv.fillCircle(x - 12, y + 4, 3, UI_PINK);
   cv.fillCircle(x + 12, y + 4, 3, UI_PINK);
-  if (worried) cv.drawCircle(x, y + 9, 3, BG);
+  // mouth
+  if (act == 2) cv.fillCircle(x, y + 8, (t / 200) % 2 ? 4 : 2, BG);
+  else if (worried) cv.drawCircle(x, y + 9, 3, BG);
   else if (asleep) cv.fillRect(x - 2, y + 7, 5, 2, BG);
   else { cv.fillRect(x - 3, y + 6, 7, 2, BG); cv.fillRect(x - 1, y + 8, 3, 2, BG); }
+
+  if (music) {   // headphones
+    cv.fillArc(x, y - 2, 20, 23, 180, 360, UI_GOLD);
+    cv.fillRoundRect(x - 25, y - 9, 8, 16, 3, UI_PINK);
+    cv.fillRoundRect(x + 18, y - 9, 8, 16, 3, UI_PINK);
+  }
+  if (dancing) {   // floating notes
+    for (int k = 0; k < 2; k++) {
+      int rise = (t / 60 + k * 14) % 28, nx = x - 34 + k * 7, ny = y + 14 - rise;
+      cv.fillCircle(nx, ny, 2, CYAN_);
+      cv.drawFastVLine(nx + 2, ny - 7, 7, CYAN_);
+      cv.drawFastHLine(nx + 2, ny - 7, 4, CYAN_);
+    }
+  }
+  if (act == 1) for (int k = 0; k < 3; k++) heart(x + 24 + (k % 2) * 7, y + 10 - (int)((t / 50 + k * 11) % 32));
+  if (act == 2) {   // cookie
+    cv.fillCircle(x - 26, y + 9, 7, rgb(200, 145, 80));
+    cv.fillCircle(x - 28, y + 7, 1, BG);
+    cv.fillCircle(x - 24, y + 10, 1, BG);
+    if ((t / 400) % 2) cv.fillCircle(x - 20, y + 6, 3, BG);
+  }
   if (asleep) { text("z", x + 20, y - 14, WHITE); text("Z", x + 27, y - 24, WHITE, 1); }
-  else if (rain) {   // little umbrella
+  else if (rain && !music && !act) {   // little umbrella
     cv.fillArc(x + 24, y - 6, 0, 12, 180, 360, UI_PINK);
     cv.drawFastVLine(x + 24, y - 6, 20, WHITE);
   }
@@ -2014,8 +2208,20 @@ void dashboard() {
   sprout(197, 33, night, batLow, rain);
   const char* msg = batLow ? "I'm getting hungry..." : night ? "Sweet dreams" : rain ? "Take an umbrella!"
                     : hour < 0 ? "Nice to see you" : hour < 12 ? "Good morning!" : hour < 17 ? "Good afternoon!" : "Good evening!";
-  text(msg, 120 - strlen(msg) * 3, 109, UI_GOLD);
-  text("Enter menu    r weather", 51, 122, DIM);
+  String say = millis() < sproutUntil ? sproutSays : String(msg);
+  text(say, 120 - say.length() * 3, 105, UI_GOLD);
+  String song = mActive ? nowPath() : prefs.getString("lastp", "");
+  if (song.length()) {
+    String line = String(mActive ? (mPaused ? "Paused: " : "Playing: ") : "Last: ") + songTitle(song);
+    if (line.length() > 36) {   // scroll long titles
+      String loop = line + "    ";
+      int at = (millis() / 300) % loop.length();
+      line = (loop + loop).substring(at, at + 36);
+    }
+    text(line, 120 - line.length() * 3, 115, mActive ? CYAN_ : DIM);
+  }
+  const char* hint = (millis() / 4000) % 2 ? "p player  space pause  x stop  j jump" : "Enter menu  h pet  f feed  c chat";
+  text(hint, 120 - strlen(hint) * 3, 124, DIM);
   show();
 }
 
@@ -2106,6 +2312,9 @@ void setup() {
   server.on("/delete", HTTP_POST, deleteFile);
   server.on("/mkdir", HTTP_POST, makeFolder);
   shuffled = prefs.getBool("shuf", false);
+  musicQ = xQueueCreate(8, 1);
+  musicLock = xSemaphoreCreateMutex();
+  xTaskCreatePinnedToCore(musicTask, "music", 16384, nullptr, 2, nullptr, 0);
   mountSD();
   timeval zero = {0, 0};
   settimeofday(&zero, nullptr);   // throw away any leftover time
@@ -2120,8 +2329,8 @@ void loop() {
   static int pos = 0;
   static bool redraw = true, warned = false;
   static uint32_t drawn = 0;
-  if (redraw || millis() - drawn > (atHome ? 200 : 2000)) {
-    if (atHome && cardStale && sdOk && !redraw) readCard();   // after the first frame is up
+  if (redraw || millis() - drawn > (atHome ? 100 : 2000)) {
+    if (atHome && cardStale && sdOk && !redraw && !mActive) readCard();   // after the first frame is up
     if (atHome) dashboard(); else home(order[pos]);
     redraw = false;
     drawn = millis();
@@ -2132,6 +2341,16 @@ void loop() {
     redraw = true;
     if (atHome) {
       if (k.enter || k.left || k.right) atHome = false;
+      if (k.c == 'h') sproutDo(1);
+      if (k.c == 'f') sproutDo(2);
+      if (k.c == 'j') sproutDo(3);
+      if (k.c == 'c') sproutDo(4);
+      if (k.c == 'p') openPlayer();
+      if (k.c == ' ' && mActive) mPaused = !mPaused;
+      if (k.c == 'x') musicStop();
+      if (k.up) volume = min(255, volume + 15);
+      if (k.down) volume = max(0, volume - 15);
+      if (k.up || k.down) M5Cardputer.Speaker.setVolume(volume);
       if (k.c == 'r') {
         if (!prefs.isKey("wname")) toast("Set up Weather first", UI_GOLD);
         else if (connectWifi()) {
