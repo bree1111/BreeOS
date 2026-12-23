@@ -1,7 +1,9 @@
 // BreeOS: voice notes + notepad for M5Stack Cardputer ADV
-#include <M5Cardputer.h>
+#include <FS.h>
 #include <SPI.h>
 #include <SD.h>
+#include <M5Cardputer.h>
+#include <AnimatedGIF.h>
 #include <Preferences.h>
 #include <AudioFileSourceSD.h>
 #include <AudioGeneratorMP3.h>
@@ -57,6 +59,7 @@ bool mountSD() {
       SD.mkdir("/rec");
       SD.mkdir("/notes");
       SD.mkdir("/music");
+      SD.mkdir("/images");
       return sdOk = true;
     }
     delay(100);
@@ -77,6 +80,8 @@ void startSync() {
   syncStart = millis();
   syncTries++;
 }
+bool atHome = true;
+void refreshHomeWeather();
 void pollSync() {
   if (!syncing) return;
   if (!ntpStarted && WiFi.status() == WL_CONNECTED) {
@@ -85,6 +90,7 @@ void pollSync() {
   }
   if (clockSet() || millis() - syncStart > 30000) {
     syncing = false;
+    if (clockSet() && atHome) refreshHomeWeather();
     WiFi.mode(WIFI_OFF);
   }
 }
@@ -128,6 +134,22 @@ void saveShot() {
   cv.pushSprite(0, 0);
 }
 
+// ---------- battery ----------
+bool batLow = false, batCrit = false;
+void pollBattery() {
+  static uint32_t at = 0;
+  static int low = 0, crit = 0;
+  if (millis() - at < 5000) return;
+  at = millis();
+  if (M5Cardputer.Power.getBatteryVoltage() < 2500) return;   // no usable reading
+  int level = M5Cardputer.Power.getBatteryLevel();
+  // three readings in a row, so a brief voltage dip doesn't count
+  low = level <= 15 ? min(low + 1, 3) : 0;
+  crit = level <= 5 ? min(crit + 1, 3) : 0;
+  batLow = low == 3;
+  batCrit = crit == 3;
+}
+
 // ---------- input ----------
 struct Key { char c = 0; bool enter = false, del = false, esc = false, up = false, down = false, left = false, right = false; bool tab = false; };
 
@@ -137,6 +159,7 @@ std::vector<Key> readKeys(bool typing) {
   std::vector<Key> out;
   M5Cardputer.update();
   pollSync();
+  pollBattery();
   if (M5Cardputer.BtnA.wasClicked()) saveShot();
   // screen off after 60 s without a key press; the key that wakes it does nothing else
   static uint32_t lastKey = 0;
@@ -187,7 +210,8 @@ void frame(const String& title, uint16_t accent, const char* hint) {
   cv.fillRoundRect(5, 5, 230, 17, 5, accent);
   text(title, 11, 10, BG);
   int bat = M5Cardputer.Power.getBatteryLevel();
-  text(String(bat) + "%", 205, 10, BG);
+  if (batLow) cv.fillRoundRect(201, 7, 33, 13, 3, rgb(210, 30, 30));
+  text(String(bat) + "%", 205, 10, batLow ? (uint16_t)WHITE : BG);
   if (clockSet()) {   // right-aligned, two characters clear of the battery
     String t = stamp(h12 ? "%I:%M %p" : "%H:%M");
     if (h12 && t[0] == '0') t.remove(0, 1);
@@ -288,6 +312,7 @@ constexpr int RATE = 32000, FRAME = 1152;
 int16_t pcm[4][FRAME];
 
 void record() {
+  if (batCrit) return toast("Battery too low to record", UI_PINK);
   String path = nextName("/rec", "memo", "mp3");
   if (!path.length()) return toast("Memo folder is full", UI_PINK);
   shine_config_t c;
@@ -326,6 +351,7 @@ void record() {
       if (k.enter || k.esc) stop = true;
       if (k.c == ' ') paused = !paused;
     }
+    if (batCrit) stop = true;   // save while there is still power
     if (millis() - drawn > 100) {
       drawn = millis();
       wave[h] = min(40, peak / 300 + 2);
@@ -351,7 +377,7 @@ void record() {
   f.close();
   M5Cardputer.Speaker.begin();
   M5Cardputer.Speaker.setVolume(volume);
-  toast(bad ? "SD write failed" : "Memo saved", bad ? UI_PINK : LIME);
+  toast(bad ? "SD write failed" : batCrit ? "Low battery: memo saved" : "Memo saved", bad ? UI_PINK : LIME);
 }
 
 // ---------- play ----------
@@ -484,7 +510,7 @@ void edit(const String& path) {
     return ok;
   };
   while (true) {
-    if (unsaved && millis() - saved > 10000) save();
+    if (unsaved && millis() - saved > (batLow ? 2000 : 10000)) save();
     if (millis() - drawn > 5000) redraw = true;
     for (auto& k : readKeys(true)) {
       redraw = true;
@@ -630,33 +656,182 @@ bool allowed() {
   server.requestAuthentication();
   return false;
 }
+// defined in the music section
+String lower(String v);
+bool isAudio(const String& n);
+String baseName(const String& p);
+void readDir(const String& dir, std::vector<String>& dirs, std::vector<String>& files);
+
+bool isImage(const String& n) {
+  String l = lower(n);
+  return l.endsWith(".jpg") || l.endsWith(".jpeg") || l.endsWith(".png") || l.endsWith(".bmp") || l.endsWith(".gif");
+}
+void listDir(const String& dir, std::vector<String>& dirs, std::vector<String>& files) {
+  File d = SD.open(dir);
+  if (!d) return;
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    String n = f.name();
+    n = n.substring(n.lastIndexOf('/') + 1);
+    if (!n.startsWith(".")) (f.isDirectory() ? dirs : files).push_back((dir == "/" ? String("") : dir) + "/" + n);
+    f.close();
+  }
+  auto byName = [](const String& a, const String& b) { return strcasecmp(a.c_str(), b.c_str()) < 0; };
+  std::sort(dirs.begin(), dirs.end(), byName);
+  std::sort(files.begin(), files.end(), byName);
+}
+
+String tok;                 // stops other websites from sending commands to the device
+File upFile;
+String upPath;
+bool upOk = false;
+int upFailed = 0;
+
+bool safePath(const String& p, const char* root) {
+  return (p == root || p.startsWith(String(root) + "/")) && p.indexOf("..") < 0;
+}
+bool userFile(const String& p) {
+  for (const char* root : {"/rec", "/notes", "/screenshots", "/music", "/images"})
+    if (p != root && safePath(p, root)) return true;
+  return false;
+}
+String esc(String v) {
+  v.replace("&", "&amp;"); v.replace("<", "&lt;"); v.replace(">", "&gt;");
+  v.replace("\"", "&quot;"); v.replace("'", "&#39;");
+  return v;
+}
+String urlEnc(const String& v) {
+  String out;
+  for (int i = 0; i < (int)v.length(); i++) {
+    uint8_t c = v[i];
+    if (isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.') out += (char)c;
+    else {
+      char b[4];
+      snprintf(b, sizeof(b), "%%%02X", c);
+      out += b;
+    }
+  }
+  return out;
+}
+String cleanName(String n) {
+  n = n.substring(n.lastIndexOf('/') + 1);
+  n = n.substring(n.lastIndexOf('\\') + 1);
+  for (const char* bad = ":*?\"<>|"; *bad; bad++) n.replace(*bad, '-');
+  n.trim();
+  while (n.startsWith(".")) n.remove(0, 1);
+  return n;
+}
+String fileRow(const String& path) {
+  String n = esc(baseName(path));
+  return "<p><a href='/get?f=" + urlEnc(path) + "'>" + n + "</a> "
+         "<form method=post action='/delete?t=" + tok + "&f=" + urlEnc(path) + "' style='display:inline' "
+         "onsubmit=\"return confirm('Delete this file?')\"><button>Delete</button></form></p>";
+}
 void page() {
   if (!allowed()) return;
-  String h = "<meta name=viewport content='width=device-width'><body style='font-family:sans-serif;background:#0e0e1c;color:#fff'><h1>BreeOS</h1>";
+  String d = server.arg("d");
+  bool pics = safePath(d, "/images");
+  if (!pics && !safePath(d, "/music")) d = "/music";
+  String q = "?t=" + tok + "&d=" + urlEnc(d);
+  String h = "<meta charset=utf-8><meta name=viewport content='width=device-width'>"
+             "<style>body{font-family:sans-serif;background:#0e0e1c;color:#fff}a{color:#3cd2f0}</style><h1>BreeOS</h1>";
+  if (server.hasArg("e")) h += "<p style='color:#ff508c'>Something wasn't saved. It may already exist, be the wrong file type, or the card may be full.</p>";
+  h += "<p><a href='/?d=/music'>Music</a> | <a href='/?d=/images'>Images</a></p>";
+  h += "<h3>" + esc(d) + "</h3>";
+  if (d != "/music" && d != "/images") h += "<p><a href='/?d=" + urlEnc(d.substring(0, d.lastIndexOf('/'))) + "'>Back</a></p>";
+  h += "<form method=post enctype='multipart/form-data' action='/upload" + q + "'>"
+       "<input type=file name=f multiple accept='" + String(pics ? ".jpg,.jpeg,.png,.bmp,.gif" : ".mp3,.wav,.flac,.aac") +
+       "'> <button>Upload</button></form>"
+       "<form method=post action='/mkdir" + q + "'><input name=n placeholder='New folder'> <button>Create</button></form>";
+  std::vector<String> dirs, files;
+  listDir(d, dirs, files);
+  for (auto& x : dirs) h += "<p><a href='/?d=" + urlEnc(x) + "'>[" + esc(baseName(x)) + "]</a></p>";
+  for (auto& x : files) h += fileRow(x);
   for (const char* dir : {"/rec", "/notes", "/screenshots"}) {
     h += String("<h3>") + dir + "</h3>";
-    for (auto& it : scan(dir, false)) {
-      String n = it.path.substring(it.path.lastIndexOf('/') + 1), u = it.path;
-      u.replace(" ", "%20");
-      h += "<p><a style='color:#3cd2f0' href=\"/get?f=" + u + "\">" + n + "</a></p>";
-    }
+    for (auto& it : scan(dir, false)) h += fileRow(it.path);
   }
   server.send(200, "text/html", h);
 }
 void download() {
   if (!allowed()) return;
   String path = server.arg("f");
-  if ((!path.startsWith("/rec/") && !path.startsWith("/notes/") && !path.startsWith("/screenshots/")) || path.indexOf("..") >= 0) return server.send(403);
+  if (!userFile(path)) return server.send(403);
   File f = SD.open(path);
   if (!f) return server.send(404);
-  server.sendHeader("Content-Disposition", "attachment; filename=\"" + path.substring(path.lastIndexOf('/') + 1) + "\"");
+  server.sendHeader("Content-Disposition", "attachment; filename=\"" + baseName(path) + "\"");
   server.streamFile(f, "application/octet-stream");
   f.close();
+}
+void goBack(const String& d, bool failed) {
+  server.sendHeader("Location", "/?d=" + urlEnc(d) + (failed ? "&e=1" : ""));
+  server.send(303);
+}
+void uploadStatus(const String& msg) {
+  auto& s = M5Cardputer.Display;
+  s.fillRect(8, 107, 224, 10, BG);
+  s.setTextSize(1);
+  s.setTextColor(CYAN_);
+  s.setCursor(12, 108);
+  s.print(msg.substring(0, 36));
+}
+void uploadData() {          // called repeatedly while a file arrives
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    upOk = false;
+    String d = server.arg("d"), n = cleanName(up.filename);
+    if (server.authenticate("bree", pin.c_str()) && server.arg("t") == tok && ((safePath(d, "/music") && isAudio(n)) || (safePath(d, "/images") && isImage(n)))) {
+      upPath = d + "/" + n;
+      if (!SD.exists(upPath)) {   // never overwrite
+        upFile = SD.open(upPath + ".part", FILE_WRITE);
+        upOk = (bool)upFile;
+      }
+    }
+    if (upOk) uploadStatus("Receiving " + n);
+    else upFailed++;
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (upOk && upFile.write(up.buf, up.currentSize) != up.currentSize) {
+      upOk = false;
+      upFailed++;
+      upFile.close();
+      SD.remove(upPath + ".part");
+    }
+  } else if (upOk) {          // finished or cancelled
+    upOk = false;
+    upFile.close();
+    if (up.status == UPLOAD_FILE_END && SD.rename(upPath + ".part", upPath)) uploadStatus("Saved " + baseName(upPath));
+    else {
+      SD.remove(upPath + ".part");
+      upFailed++;
+      uploadStatus("Upload failed");
+    }
+  }
+}
+void uploadDone() {
+  if (!allowed()) return;
+  goBack(server.arg("d"), upFailed > 0);
+  upFailed = 0;
+}
+void deleteFile() {
+  if (!allowed()) return;
+  String path = server.arg("f");
+  if (server.arg("t") != tok || !userFile(path)) return server.send(403);
+  bool ok = SD.remove(path);
+  goBack(path.startsWith("/music/") || path.startsWith("/images/") ? path.substring(0, path.lastIndexOf('/')) : String("/music"), !ok);
+}
+void makeFolder() {
+  if (!allowed()) return;
+  String d = server.arg("d"), n = cleanName(server.arg("n"));
+  if (server.arg("t") != tok || (!safePath(d, "/music") && !safePath(d, "/images"))) return server.send(403);
+  bool ok = n.length() && SD.mkdir(d + "/" + n);
+  goBack(d, !ok);
 }
 void transfer() {
   if (!sdOk && !mountSD()) return toast("SD card not detected", UI_PINK);
   if (!connectWifi()) return;
   pin = String(100000 + esp_random() % 900000);
+  tok = String(esp_random(), HEX);
+  upFailed = 0;
+  WiFi.setSleep(false);   // faster transfers
   server.begin();
   frame("File transfer", LIME, "` stop");
   text("On the same Wi-Fi, open:", 12, 32, DIM);
@@ -1099,6 +1274,8 @@ String compass(float deg) {
   return d[(int)((deg + 22.5f) / 45) % 8];
 }
 
+String weatherStamp;
+
 void drawWeather(const String& j, int page, bool metric) {
   int cur = j.indexOf("\"current\":{"), day = j.indexOf("\"daily\":{");
   const char* titles[] = {"Weather now", "Details", "This week"};
@@ -1154,29 +1331,64 @@ void drawWeather(const String& j, int page, bool metric) {
       text(t, 228 - t.length() * 6, y, UI_GOLD);
     }
   }
-  text("Weather data by Open-Meteo.com", 30, 113, DIM);
+  String credit = "Open-Meteo.com" + (weatherStamp.length() ? "  " + weatherStamp : String(""));
+  text(credit, 120 - credit.length() * 3, 113, DIM);
   show();
 }
 
-void weather() {
-  bool metric = prefs.getBool("metric", false);
-  if (!prefs.isKey("wname") && !chooseLocation()) return;
-  int page = 0;
-  bool refresh = true;
-  while (refresh) {
-    refresh = false;
-    if (!connectWifi()) return;
-    frame("Weather", CYAN_, "");
-    text("Checking the sky...", 63, 62, WHITE);
-    show();
-    String j = httpGet("http://api.open-meteo.com/v1/forecast?latitude=" + String(prefs.getFloat("wlat"), 4) +
+uint32_t fetchedAt = 0;   // last download since startup
+String weatherKey(bool metric) {
+  return String(prefs.getFloat("wlat"), 4) + "," + String(prefs.getFloat("wlon"), 4) + (metric ? "m" : "f");
+}
+// Wi-Fi must already be connected
+bool fetchForecast(bool metric) {
+  String got = httpGet("http://api.open-meteo.com/v1/forecast?latitude=" + String(prefs.getFloat("wlat"), 4) +
                        "&longitude=" + String(prefs.getFloat("wlon"), 4) +
                        "&current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m,"
                        "wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
                        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
                        "uv_index_max,sunrise,sunset&forecast_days=7&timezone=auto" +
                        (metric ? "" : "&temperature_unit=fahrenheit&wind_speed_unit=mph"));
-    WiFi.mode(WIFI_OFF);
+  if (got.indexOf("\"current\":{") < 0 || got.indexOf("\"daily\":{") < 0) return false;
+  fetchedAt = millis();
+  prefs.putString("wkey", weatherKey(metric));
+  prefs.putString("wj", got);
+  prefs.putULong("wat", clockSet() ? time(nullptr) : 0);
+  return true;
+}
+void refreshHomeWeather() {
+  if (!prefs.isKey("wname")) return;
+  bool metric = prefs.getBool("metric", false);
+  time_t when = prefs.getULong("wat", 0);
+  if (prefs.getString("wkey", "") == weatherKey(metric) && clockSet() && when && time(nullptr) - when < 1800) return;
+  fetchForecast(metric);
+}
+
+void weather() {
+  bool metric = prefs.getBool("metric", false);
+  if (!prefs.isKey("wname") && !chooseLocation()) return;
+  int page = 0;
+  bool refresh = true, force = false;
+  while (refresh) {
+    refresh = false;
+    String key = String(prefs.getFloat("wlat"), 4) + "," + String(prefs.getFloat("wlon"), 4) + (metric ? "m" : "f");
+    bool same = prefs.getString("wkey", "") == key;
+    String j = same ? prefs.getString("wj", "") : String("");
+    time_t when = same ? (time_t)prefs.getULong("wat", 0) : 0;
+    bool fresh = j.length() && ((fetchedAt && millis() - fetchedAt < 1800000UL) ||
+                                (clockSet() && when && time(nullptr) - when < 1800));
+    if ((force || !fresh) && connectWifi()) {
+      frame("Weather", CYAN_, "");
+      text("Checking the sky...", 63, 62, WHITE);
+      show();
+      if (fetchForecast(metric)) {
+        j = prefs.getString("wj", "");
+        when = prefs.getULong("wat", 0);
+      } else toast("Couldn't update", UI_PINK);
+      WiFi.mode(WIFI_OFF);
+    }
+    force = false;
+    weatherStamp = when ? stamp(h12 ? "%b %d %I:%M %p" : "%b %d %H:%M", when) : String("");
     bool back = false, redraw = true;
     while (!refresh && !back) {
       if (redraw) { redraw = false; drawWeather(j, page, metric); }
@@ -1185,7 +1397,7 @@ void weather() {
         if (k.esc) back = true;
         if (k.left) page = (page + 2) % 3;
         if (k.right) page = (page + 1) % 3;
-        if (k.c == 'r') refresh = true;
+        if (k.c == 'r') refresh = force = true;
         if (k.c == 'u') { metric = !metric; prefs.putBool("metric", metric); refresh = true; }
         if (k.tab) { chooseLocation(); refresh = true; }
       }
@@ -1195,7 +1407,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "1.4.2"
+#define BREE_VERSION "1.6"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -1280,10 +1492,537 @@ void systemApp() {
   }
 }
 
+// ---------- image viewer ----------
+File gifFile;
+float gifScale = 1;
+int gifX = 0, gifY = 0;
+void* gifOpen(const char* name, int32_t* size) {
+  gifFile = SD.open(name);
+  if (!gifFile) return nullptr;
+  *size = gifFile.size();
+  return &gifFile;
+}
+void gifClose(void* h) { if (h) static_cast<File*>(h)->close(); }
+int32_t gifRead(GIFFILE* g, uint8_t* buf, int32_t len) {
+  File* f = static_cast<File*>(g->fHandle);
+  int32_t n = min(len, g->iSize - g->iPos);
+  if (n <= 0) return 0;
+  n = f->read(buf, n);
+  g->iPos = f->position();
+  return n;
+}
+int32_t gifSeek(GIFFILE* g, int32_t pos) {
+  File* f = static_cast<File*>(g->fHandle);
+  f->seek(pos);
+  g->iPos = f->position();
+  return g->iPos;
+}
+void gifDraw(GIFDRAW* d) {
+  int dy = gifY + (int)((d->iY + d->y) * gifScale);
+  int dot = max(1, (int)ceilf(gifScale));
+  for (int x = 0; x < d->iWidth; x++) {
+    uint8_t c = d->pPixels[x];
+    if (d->ucHasTransparency && c == d->ucTransparent) {
+      if (d->ucDisposalMethod != 2) continue;
+      c = d->ucBackground;
+    }
+    cv.fillRect(gifX + (int)((d->iX + x) * gifScale), dy, dot, dot, d->pPalette[c]);
+  }
+}
+// width and height from the file header; false if it can't be shown
+bool imageSize(const String& path, int& w, int& h) {
+  File f = SD.open(path);
+  if (!f) return false;
+  uint8_t b[26] = {0};
+  f.read(b, 26);
+  auto be = [](const uint8_t* p) { return (int)((uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]); };
+  auto le = [](const uint8_t* p) { return (int)((uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0]); };
+  w = h = 0;
+  if (b[0] == 0x89 && b[1] == 'P') { w = be(b + 16); h = be(b + 20); }
+  else if (b[0] == 'B' && b[1] == 'M') { w = le(b + 18); h = abs(le(b + 22)); }
+  else if (b[0] == 0xFF && b[1] == 0xD8) {
+    f.seek(2);
+    while (f.available()) {
+      if (f.read() != 0xFF) continue;
+      int m = f.read();
+      while (m == 0xFF) m = f.read();
+      if (m == 0x01 || (m >= 0xD0 && m <= 0xD9)) continue;
+      int hi = f.read(), len = (hi << 8) | f.read();
+      if (m == 0xC0 || m == 0xC1) {
+        uint8_t s[5];
+        f.read(s, 5);
+        h = s[1] << 8 | s[2];
+        w = s[3] << 8 | s[4];
+        break;
+      }
+      if (m == 0xC2 || len < 2) break;   // progressive JPEGs aren't supported
+      f.seek(f.position() + len - 2);
+    }
+  }
+  f.close();
+  return w > 0 && h > 0;
+}
+void viewImages(const std::vector<String>& list, int i) {
+  if (list.empty()) { toast("No pictures yet", UI_PINK); return; }
+  bool label = true, quit = false;
+  while (!quit) {
+    String path = list[i], l = lower(path);
+    int step = 0;
+    auto caption = [&]() {
+      if (!label) return;
+      cv.fillRect(0, 124, 240, 11, BLACK);
+      text(String(i + 1) + "/" + String(list.size()) + "  " + baseName(path).substring(0, 30), 4, 126, WHITE);
+    };
+    auto keys = [&]() {
+      for (auto& k : readKeys(false)) {
+        if (k.esc || k.enter) quit = true;
+        if (k.right) step = 1;
+        if (k.left) step = -1;
+        if (k.c == ' ') { label = !label; step = 2; }   // redraw
+      }
+    };
+    cv.fillSprite(BLACK);
+    AnimatedGIF* gif = nullptr;
+    bool ok = false;
+    if (l.endsWith(".gif")) {
+      gif = new AnimatedGIF();
+      gif->begin(GIF_PALETTE_RGB565_LE);
+      ok = gif->open(path.c_str(), gifOpen, gifClose, gifRead, gifSeek, gifDraw);
+      if (ok) {
+        gifScale = min(1.0f, min(240.0f / gif->getCanvasWidth(), 135.0f / gif->getCanvasHeight()));
+        gifX = (240 - (int)(gif->getCanvasWidth() * gifScale)) / 2;
+        gifY = (135 - (int)(gif->getCanvasHeight() * gifScale)) / 2;
+      }
+    } else {
+      int w, h;
+      ok = imageSize(path, w, h);
+      if (ok) {
+        float sc = min(1.0f, min(240.0f / w, 135.0f / h));
+        if (l.endsWith(".png")) cv.drawPngFile(SD, path.c_str(), 0, 0, 240, 135, 0, 0, sc, sc, middle_center);
+        else if (l.endsWith(".bmp")) cv.drawBmpFile(SD, path.c_str(), 0, 0, 240, 135, 0, 0, sc, sc, middle_center);
+        else cv.drawJpgFile(SD, path.c_str(), 0, 0, 240, 135, 0, 0, sc, sc, middle_center);
+      }
+    }
+    if (!ok) text("Can't show this picture", 51, 62, UI_PINK);
+    if (!gif || !ok) { caption(); show(); }
+    while (!quit && !step) {
+      if (gif && ok) {
+        uint32_t start = millis();
+        int ms = 0, more = gif->playFrame(false, &ms);
+        caption();
+        show();
+        if (more < 0) ok = false;
+        else if (!more) gif->reset();
+        do { keys(); delay(5); } while (!quit && !step && millis() - start < (uint32_t)max(ms, 20));
+      } else { keys(); delay(10); }
+    }
+    if (gif) { gif->close(); delete gif; }
+    if (step == 1 || step == -1) i = (i + step + list.size()) % list.size();
+  }
+}
+void gatherImages(const String& dir, std::vector<String>& out, int depth = 0) {
+  std::vector<String> dirs, files;
+  listDir(dir, dirs, files);
+  for (auto& f : files) if (isImage(f) && out.size() < 300) out.push_back(f);
+  if (depth < 3) for (auto& d : dirs) gatherImages(d, out, depth + 1);
+}
+void photos() {
+  if (!sdOk && !mountSD()) return toast("SD card not detected", UI_PINK);
+  std::vector<String> all;
+  gatherImages("/images", all);
+  gatherImages("/screenshots", all);
+  viewImages(all, 0);
+}
+
+// ---------- file manager ----------
+uint64_t cardTotal = 0, cardFree = 0;
+bool cardStale = true;
+void readCard() {
+  if (!cardStale || !sdOk) return;
+  cardTotal = SD.totalBytes();
+  cardFree = cardTotal - SD.usedBytes();
+  cardStale = false;
+}
+String fileSize(uint64_t b) {
+  if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
+  if (b >= 1000000ULL) return String(b / 1e6, 1) + " MB";
+  if (b >= 1000) return String((uint32_t)(b / 1000)) + " KB";
+  return String((uint32_t)b) + " B";
+}
+String joinPath(const String& dir, const String& name) { return (dir == "/" ? String("") : dir) + "/" + name; }
+String parentDir(const String& p) { int i = p.lastIndexOf('/'); return i <= 0 ? String("/") : p.substring(0, i); }
+bool isDir(const String& p) { File f = SD.open(p); return f && f.isDirectory(); }
+bool isText(const String& n) {
+  String l = lower(n);
+  for (const char* e : {".txt", ".md", ".log", ".csv", ".json", ".ini", ".cfg", ".py", ".cpp", ".h"})
+    if (l.endsWith(e)) return true;
+  return false;
+}
+int pickList(const String& title, const std::vector<String>& items) {
+  int sel = 0, n = items.size();
+  bool redraw = true;
+  while (true) {
+    if (redraw) {
+      redraw = false;
+      frame(title, CYAN_, "; . move   Enter pick   ` back");
+      for (int i = max(0, sel - 4), y = 27; i < n && y < 115; i++, y += 19) {
+        cv.fillRoundRect(8, y, 224, 17, 5, i == sel ? CYAN_ : CARD);
+        text(items[i].substring(0, 35), 14, y + 5, i == sel ? BG : WHITE);
+      }
+      show();
+    }
+    for (auto& k : readKeys(false)) {
+      redraw = true;
+      if (k.esc) return -1;
+      if (k.up) sel = (sel + n - 1) % n;
+      if (k.down) sel = (sel + 1) % n;
+      if (k.enter) return sel;
+    }
+    delay(10);
+  }
+}
+void showLines(const String& title, const std::vector<String>& lines) {
+  frame(title, CYAN_, "` back");
+  for (int i = 0; i < (int)lines.size() && i < 8; i++) text(lines[i].substring(0, 37), 10, 28 + i * 11, WHITE);
+  show();
+  while (true) {
+    for (auto& k : readKeys(false)) if (k.esc || k.enter) return;
+    delay(10);
+  }
+}
+void storageScreen() {
+  cardStale = true;
+  frame("Storage", CYAN_, "` back");
+  text("Reading card...", 75, 62, WHITE);
+  show();
+  readCard();
+  frame("Storage", CYAN_, "` back");
+  int used = cardTotal ? (int)(216 * (cardTotal - cardFree) / cardTotal) : 0;
+  text("Total  " + fileSize(cardTotal), 12, 32, WHITE);
+  text("Used   " + fileSize(cardTotal - cardFree), 12, 46, UI_PINK);
+  text("Free   " + fileSize(cardFree), 12, 60, LIME);
+  cv.fillRoundRect(12, 80, 216, 14, 7, CARD);
+  cv.fillRoundRect(12, 80, max(14, used), 14, 7, UI_PINK);
+  show();
+  while (true) {
+    for (auto& k : readKeys(false)) if (k.esc || k.enter) return;
+    delay(10);
+  }
+}
+void treeSize(const String& p, uint64_t& bytes, int& count, int depth = 0) {
+  std::vector<String> dirs, files;
+  listDir(p, dirs, files);
+  for (auto& f : files) { File x = SD.open(f); if (x) bytes += x.size(); count++; }
+  if (depth < 6) for (auto& d : dirs) { count++; treeSize(d, bytes, count, depth + 1); }
+}
+void fileInfo(const String& p) {
+  File f = SD.open(p);
+  if (!f) return;
+  bool dir = f.isDirectory();
+  uint64_t bytes = dir ? 0 : f.size();
+  time_t when = f.getLastWrite();
+  f.close();
+  int count = 0;
+  if (dir) treeSize(p, bytes, count);
+  std::vector<String> lines = {baseName(p), "In " + parentDir(p),
+                               String(dir ? "Folder, " + String(count) + " items" : String("File")),
+                               "Size " + fileSize(bytes)};
+  if (when > 1700000000) lines.push_back("Changed " + stamp(h12 ? "%b %d %Y %I:%M %p" : "%b %d %Y %H:%M", when));
+  showLines("Info", lines);
+}
+bool removeTree(const String& p, int depth = 0) {
+  if (!isDir(p)) return SD.remove(p);
+  if (depth > 8) return false;
+  File d = SD.open(p);
+  std::vector<String> all;   // includes hidden files, so the folder can be emptied
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    String n = f.name();
+    all.push_back(joinPath(p, n.substring(n.lastIndexOf('/') + 1)));
+    f.close();
+  }
+  d.close();
+  for (auto& c : all) removeTree(c, depth + 1);
+  return SD.rmdir(p);
+}
+bool copyTree(const String& from, const String& to, int depth = 0) {
+  if (isDir(from)) {
+    if (depth > 6 || !SD.mkdir(to)) return false;
+    std::vector<String> dirs, files;
+    listDir(from, dirs, files);
+    bool ok = true;
+    for (auto& x : files) ok &= copyTree(x, joinPath(to, baseName(x)), depth + 1);
+    for (auto& x : dirs) ok &= copyTree(x, joinPath(to, baseName(x)), depth + 1);
+    return ok;
+  }
+  File in = SD.open(from), out = SD.open(to, FILE_WRITE);
+  if (!in || !out) return false;
+  static uint8_t buf[2048];
+  bool ok = true;
+  for (int n; ok && (n = in.read(buf, sizeof(buf))) > 0;) ok = out.write(buf, n) == (size_t)n;
+  in.close();
+  out.close();
+  if (!ok) SD.remove(to);
+  return ok;
+}
+void textView(const String& path) {
+  File f = SD.open(path);
+  if (!f) return;
+  size_t size = f.size();
+  std::vector<String> lines = {""};
+  for (int i = 0; i < 8000 && f.available(); i++) {
+    char c = f.read();
+    if (c == '\r') continue;
+    if (c == '\n') { lines.push_back(""); continue; }
+    if (lines.back().length() >= 36) lines.push_back("");
+    lines.back() += (c == '\t') ? ' ' : c;
+  }
+  f.close();
+  int top = 0, last = max(0, (int)lines.size() - 9);
+  bool redraw = true;
+  while (true) {
+    if (redraw) {
+      redraw = false;
+      frame(baseName(path).substring(0, 14), UI_GOLD, size <= 8000 ? "; . scroll   e edit   ` back" : "preview only   ; . scroll  ` back");
+      for (int i = top; i < (int)lines.size() && i < top + 9; i++) text(lines[i], 10, 27 + (i - top) * 10, WHITE);
+      show();
+    }
+    for (auto& k : readKeys(false)) {
+      redraw = true;
+      if (k.esc) return;
+      if (k.up) top = max(0, top - 4);
+      if (k.down) top = min(last, top + 4);
+      if (k.c == 'e' && size <= 8000) { edit(path); return; }
+    }
+    delay(10);
+  }
+}
+void openFile(const String& path, const std::vector<String>& files) {
+  if (isImage(path) || isAudio(path)) {
+    bool pic = isImage(path);
+    std::vector<String> same;
+    int at = 0;
+    for (auto& x : files)
+      if (pic ? isImage(x) : isAudio(x)) {
+        if (x == path) at = same.size();
+        same.push_back(x);
+      }
+    if (pic) viewImages(same, at);
+    else playQueue(same, at);
+  } else if (isText(path)) textView(path);
+  else fileInfo(path);
+}
+void fileManager() {
+  if (!sdOk && !mountSD()) return toast("SD card not detected", UI_PINK);
+  static String clip;
+  static bool cut = false;
+  String dir = "/";
+  std::vector<String> dirs, files;
+  int sel = 0;
+  bool reload = true, redraw = true;
+  while (true) {
+    if (reload) {
+      reload = false;
+      redraw = true;
+      dirs.clear();
+      files.clear();
+      listDir(dir, dirs, files);
+    }
+    int nd = dirs.size(), total = nd + files.size();
+    sel = constrain(sel, 0, max(0, total - 1));
+    String cur = !total ? String("") : sel < nd ? dirs[sel] : files[sel - nd];
+    if (redraw) {
+      redraw = false;
+      frame(dir == "/" ? String("SD card") : baseName(dir).substring(0, 14), CYAN_, "Enter open   m menu   ` back");
+      if (!total) text("Empty folder. Press m", 57, 62, DIM);
+      for (int i = max(0, sel - 4), y = 27; i < total && y < 115; i++, y += 19) {
+        String p = i < nd ? dirs[i] : files[i - nd];
+        bool on = i == sel;
+        cv.fillRoundRect(8, y, 224, 17, 5, on ? CYAN_ : CARD);
+        uint16_t icon = on ? BG : i < nd ? UI_GOLD : isImage(p) ? LIME : isAudio(p) ? UI_PINK : WHITE;
+        if (i < nd) { cv.fillRect(14, y + 4, 5, 2, icon); cv.fillRoundRect(14, y + 5, 12, 8, 1, icon); }
+        else cv.drawRect(16, y + 3, 8, 11, icon);
+        String size;
+        if (i >= nd) { File f = SD.open(p); if (f) size = fileSize(f.size()); }
+        text(baseName(p).substring(0, 26), 31, y + 5, on ? BG : WHITE);
+        text(size, 227 - size.length() * 6, y + 5, on ? BG : DIM);
+      }
+      show();
+    }
+    for (auto& k : readKeys(false)) {
+      redraw = true;
+      String act;
+      if (k.esc) {
+        if (dir == "/") return;
+        dir = parentDir(dir);
+        sel = 0;
+        reload = true;
+      }
+      if (k.up && total) sel = (sel + total - 1) % total;
+      if (k.down && total) sel = (sel + 1) % total;
+      if (k.enter && total) act = "Open";
+      if (k.del && total) act = "Delete";
+      if (k.c == 'r' && total) act = "Rename";
+      if (k.c == 'n') act = "New folder";
+      if (k.c == 'i' && total) act = "Info";
+      if (k.c == 'm') {
+        std::vector<String> menu;
+        if (total) menu = {"Open", "Info", "Rename", "Copy", "Cut", "Delete"};
+        if (clip.length()) menu.push_back("Paste");
+        menu.push_back("New folder");
+        menu.push_back("Storage");
+        int m = pickList("Actions", menu);
+        if (m >= 0) act = menu[m];
+      }
+      if (!act.length()) continue;
+      if (act == "Open") {
+        if (sel < nd) { dir = cur; sel = 0; }
+        else openFile(cur, files);
+      } else if (act == "Info") fileInfo(cur);
+      else if (act == "Storage") storageScreen();
+      else if (act == "Copy" || act == "Cut") {
+        clip = cur;
+        cut = act == "Cut";
+        toast(cut ? "Cut. Now paste it" : "Copied. Now paste it", LIME);
+      } else if (act == "Delete") {
+        if (confirmDelete(sel < nd ? "Delete whole folder?" : "Delete this file?")) {
+          if (!removeTree(cur)) toast("Couldn't delete", UI_PINK);
+          for (const char* d : {"/rec", "/notes", "/music", "/images"}) SD.mkdir(d);
+        }
+      } else if (act == "Rename" || act == "New folder") {
+        String name = act == "Rename" ? baseName(cur) : String("");
+        if (prompt(act, name, 40)) {
+          name = cleanName(name);
+          String to = joinPath(dir, name);
+          if (!name.length()) toast("Name is empty", UI_PINK);
+          else if (act == "New folder") { if (!SD.mkdir(to)) toast("Couldn't create it", UI_PINK); }
+          else if (to != cur && (SD.exists(to) || !SD.rename(cur, to))) toast("Couldn't rename", UI_PINK);
+        }
+      } else if (act == "Paste") {
+        String name = baseName(clip), to = joinPath(dir, name);
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : String("");
+        for (int i = 2; SD.exists(to) && to != clip && i < 100; i++) to = joinPath(dir, stem + "_" + String(i) + ext);
+        if (to == clip && !cut) to = joinPath(dir, stem + "_copy" + ext);
+        bool ok = false;
+        if (dir == clip || dir.startsWith(clip + "/")) toast("Can't paste inside itself", UI_PINK);
+        else if (cut && to == clip) ok = true;
+        else {
+          frame("Pasting", CYAN_, "");
+          text("Please wait...", 78, 62, WHITE);
+          show();
+          ok = !SD.exists(to) && (cut ? SD.rename(clip, to) : copyTree(clip, to));
+          if (!ok) toast("Paste failed", UI_PINK);
+        }
+        if (ok && cut) clip = "";
+      }
+      cardStale = true;
+      reload = true;
+      break;
+    }
+    delay(10);
+  }
+}
+
+// ---------- home dashboard ----------
+void miniSky(int x, int y, int code, bool day) {
+  if (code <= 2) {
+    cv.fillCircle(x, y, 8, day ? UI_GOLD : WHITE);
+    if (!day) cv.fillCircle(x + 4, y - 3, 7, CARD);
+  }
+  if (code >= 2) {
+    uint16_t c = code >= 51 ? DIM : WHITE;
+    cv.fillCircle(x - 3, y + 3, 5, c);
+    cv.fillCircle(x + 3, y + 1, 7, c);
+    cv.fillRoundRect(x - 8, y + 3, 19, 6, 3, c);
+    if (code >= 51) for (int i = 0; i < 3; i++) cv.fillRect(x - 5 + i * 6, y + 11, 2, 4, CYAN_);
+  }
+}
+// Sprout, the home screen buddy
+void sprout(int x, int y, bool asleep, bool worried, bool rain) {
+  uint16_t body = rgb(150, 235, 170);
+  int bob = (millis() / 700) % 2;
+  y += bob;
+  cv.fillRect(x - 1, y - 24, 3, 7, LIME);
+  cv.fillEllipse(x + 7, y - 24, 7, 4, LIME);
+  cv.fillCircle(x, y, 19, body);
+  if (asleep || millis() % 4000 < 200) {
+    cv.fillRect(x - 10, y - 3, 6, 2, BG);
+    cv.fillRect(x + 5, y - 3, 6, 2, BG);
+  } else {
+    cv.fillCircle(x - 7, y - 3, 3, BG);
+    cv.fillCircle(x + 7, y - 3, 3, BG);
+    cv.fillCircle(x - 6, y - 4, 1, WHITE);
+    cv.fillCircle(x + 8, y - 4, 1, WHITE);
+  }
+  cv.fillCircle(x - 12, y + 4, 3, UI_PINK);
+  cv.fillCircle(x + 12, y + 4, 3, UI_PINK);
+  if (worried) cv.drawCircle(x, y + 9, 3, BG);
+  else if (asleep) cv.fillRect(x - 2, y + 7, 5, 2, BG);
+  else { cv.fillRect(x - 3, y + 6, 7, 2, BG); cv.fillRect(x - 1, y + 8, 3, 2, BG); }
+  if (asleep) { text("z", x + 20, y - 14, WHITE); text("Z", x + 27, y - 24, WHITE, 1); }
+  else if (rain) {   // little umbrella
+    cv.fillArc(x + 24, y - 6, 0, 12, 180, 360, UI_PINK);
+    cv.drawFastVLine(x + 24, y - 6, 20, WHITE);
+  }
+}
+void dashboard() {
+  cv.fillSprite(BG);
+  cv.drawRoundRect(0, 0, 240, 135, 8, ACCENTS[accent]);
+  cv.drawRoundRect(1, 1, 238, 133, 7, ACCENTS[accent]);
+  int hour = -1;
+  if (clockSet()) {
+    String t = stamp(h12 ? "%I:%M" : "%H:%M");
+    if (h12 && t[0] == '0') t.remove(0, 1);
+    text(t, 12, 12, WHITE, 4);
+    if (h12) text(stamp("%p"), 16 + t.length() * 24, 33, DIM);
+    text(stamp("%A, %b %d"), 13, 49, ACCENTS[accent]);
+    hour = stamp("%H").toInt();
+  } else {
+    text("Hi there!", 12, 18, WHITE, 3);
+    text(syncing ? "Getting the time..." : "Welcome to BreeOS", 13, 49, ACCENTS[accent]);
+  }
+
+  // weather card
+  cv.fillRoundRect(8, 61, 110, 42, 7, CARD);
+  bool metric = prefs.getBool("metric", false), rain = false;
+  String j = prefs.isKey("wname") && prefs.getString("wkey", "") == weatherKey(metric) ? prefs.getString("wj", "") : String("");
+  time_t when = prefs.getULong("wat", 0);
+  bool recent = (fetchedAt && millis() - fetchedAt < 10800000UL) || (clockSet() && when && time(nullptr) - when < 10800);
+  int c = j.indexOf("\"current\":{");
+  if (c >= 0 && recent) {
+    int code = jsonNum(j, c, "weather_code");
+    rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+    miniSky(23, 76, code, jsonNum(j, c, "is_day") > 0);
+    text(whole(jsonNum(j, c, "temperature_2m")) + (metric ? "C" : "F"), 42, 68, WHITE, 2);
+    text(String(sky(code)).substring(0, 16), 14, 91, DIM);
+  } else {
+    text("Weather", 14, 69, DIM);
+    text(prefs.isKey("wname") ? "r to update" : "set in menu", 14, 85, WHITE);
+  }
+
+  // battery and storage card
+  cv.fillRoundRect(122, 61, 110, 42, 7, CARD);
+  int bat = constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100);
+  text("Bat " + String(bat) + "%", 128, 65, WHITE);
+  cv.fillRect(128, 75, 98, 4, BG);
+  cv.fillRect(128, 75, bat * 98 / 100, 4, batLow ? UI_PINK : LIME);
+  text(!sdOk ? String("No SD card") : fileSize(cardFree) + " free", 128, 84, WHITE);
+  cv.fillRect(128, 94, 98, 4, BG);
+  if (sdOk && cardTotal) cv.fillRect(128, 94, (int)(98 * (cardTotal - cardFree) / cardTotal), 4, CYAN_);
+
+  bool night = hour >= 22 || (hour >= 0 && hour < 6);
+  sprout(197, 33, night, batLow, rain);
+  const char* msg = batLow ? "I'm getting hungry..." : night ? "Sweet dreams" : rain ? "Take an umbrella!"
+                    : hour < 0 ? "Nice to see you" : hour < 12 ? "Good morning!" : hour < 17 ? "Good afternoon!" : "Good evening!";
+  text(msg, 120 - strlen(msg) * 3, 109, UI_GOLD);
+  text("Enter menu    r weather", 51, 122, DIM);
+  show();
+}
+
 void home(int sel) {
-  frame("BreeOS", ACCENTS[accent], ", left    Enter open    right /");
-  const char* names[] = {"Voice", "Notepad", "Music", "Transfer", "Settings", "Weather", "System"};
-  const uint16_t cols[] = {UI_PINK, UI_GOLD, rgb(180, 130, 255), LIME, CYAN_, rgb(100, 170, 255), rgb(255, 140, 90)};
+  frame("BreeOS", ACCENTS[accent], ", left    ` home    right /");
+  const char* names[] = {"Voice", "Notepad", "Music", "Transfer", "Settings", "Weather", "System", "Files", "Photos"};
+  const uint16_t cols[] = {UI_PINK, UI_GOLD, rgb(180, 130, 255), LIME, CYAN_, rgb(100, 170, 255), rgb(255, 140, 90), rgb(240, 215, 120), rgb(120, 225, 200)};
   uint16_t c = cols[sel];
   cv.fillRoundRect(30, 26, 180, 83, 12, c);
   if (sel == 0) {            // microphone
@@ -1315,6 +2054,15 @@ void home(int sel) {
     cv.fillRect(114, 72, 12, 6, BG);
     cv.fillRect(104, 77, 32, 4, BG);
     for (int k = 0; k < 4; k++) cv.fillRect(102 + k * 10, 64 - (k * 7) % 19 - 5, 6, (k * 7) % 19 + 5, c);
+  } else if (sel == 7) {     // folder
+    cv.fillRoundRect(94, 36, 22, 10, 3, BG);
+    cv.fillRoundRect(94, 42, 52, 35, 5, BG);
+    cv.fillRect(99, 51, 42, 3, c);
+  } else if (sel == 8) {     // picture
+    cv.fillRoundRect(94, 35, 52, 43, 5, BG);
+    cv.fillCircle(132, 47, 5, c);
+    cv.fillTriangle(99, 72, 115, 50, 131, 72, c);
+    cv.fillTriangle(118, 72, 129, 58, 141, 72, c);
   } else {                   // sliders
     for (int k = 0; k < 3; k++) {
       int y = 40 + k * 15;
@@ -1325,8 +2073,8 @@ void home(int sel) {
   text(names[sel], 120 - strlen(names[sel]) * 6, 87, BG, 2);
   text("<", 11, 60, c, 2);
   text(">", 219, 60, c, 2);
-  const int place[] = {0, 1, 2, 5, 6, 3, 4};   // dot position of each card
-  for (int k = 0; k < 7; k++) cv.fillCircle(84 + k * 12, 115, k == place[sel] ? 3 : 2, k == place[sel] ? c : DIM);
+  const int place[] = {0, 1, 2, 7, 8, 5, 6, 4, 3};   // dot position of each card
+  for (int k = 0; k < 9; k++) cv.fillCircle(72 + k * 12, 115, k == place[sel] ? 3 : 2, k == place[sel] ? c : DIM);
   show();
 }
 
@@ -1354,6 +2102,9 @@ void setup() {
   cv.setTextWrap(false);
   server.on("/", page);
   server.on("/get", download);
+  server.on("/upload", HTTP_POST, uploadDone, uploadData);
+  server.on("/delete", HTTP_POST, deleteFile);
+  server.on("/mkdir", HTTP_POST, makeFolder);
   shuffled = prefs.getBool("shuf", false);
   mountSD();
   timeval zero = {0, 0};
@@ -1364,15 +2115,35 @@ void setup() {
 }
 
 void loop() {
-  static const int order[] = {0, 1, 2, 5, 6, 3, 4};   // Voice, Notepad, Music, Weather, System, Transfer, Settings
+  // Voice, Notepad, Music, Photos, Files, Weather, System, Transfer, Settings
+  static const int order[] = {0, 1, 2, 8, 7, 5, 6, 3, 4};
   static int pos = 0;
-  static bool redraw = true;
+  static bool redraw = true, warned = false;
   static uint32_t drawn = 0;
-  if (redraw || millis() - drawn > 2000) { home(order[pos]); redraw = false; drawn = millis(); }
+  if (redraw || millis() - drawn > (atHome ? 200 : 2000)) {
+    if (atHome && cardStale && sdOk && !redraw) readCard();   // after the first frame is up
+    if (atHome) dashboard(); else home(order[pos]);
+    redraw = false;
+    drawn = millis();
+  }
+  if (batLow && !warned) { toast("Low battery: please charge", UI_PINK); redraw = true; }
+  warned = batLow;
   for (auto& k : readKeys(false)) {
     redraw = true;
-    if (k.left) pos = (pos + 6) % 7;
-    if (k.right) pos = (pos + 1) % 7;
+    if (atHome) {
+      if (k.enter || k.left || k.right) atHome = false;
+      if (k.c == 'r') {
+        if (!prefs.isKey("wname")) toast("Set up Weather first", UI_GOLD);
+        else if (connectWifi()) {
+          if (!fetchForecast(prefs.getBool("metric", false))) toast("Couldn't update", UI_PINK);
+          WiFi.mode(WIFI_OFF);
+        }
+      }
+      break;
+    }
+    if (k.esc) atHome = true;
+    if (k.left) pos = (pos + 8) % 9;
+    if (k.right) pos = (pos + 1) % 9;
     if (k.enter) {
       int sel = order[pos];
       if (sel < 2) library(sel == 1);
@@ -1380,7 +2151,10 @@ void loop() {
       else if (sel == 3) transfer();
       else if (sel == 4) settings();
       else if (sel == 5) weather();
-      else systemApp();
+      else if (sel == 6) systemApp();
+      else if (sel == 7) fileManager();
+      else photos();
+      cardStale = true;
     }
   }
   if (!timeOk && !syncing && syncTries < 5 && millis() - syncStart > 60000) startSync();
