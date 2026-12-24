@@ -337,27 +337,26 @@ void batteryIcon() {
   int bat = constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100);
   uint16_t red = rgb(235, 60, 60);
   uint16_t fill = batLow || bat <= 15 ? red : bat <= 35 ? rgb(250, 200, 50) : rgb(70, 220, 100);
-  cv.fillRoundRect(198, 7, 34, 13, 3, BG);
-  cv.drawRoundRect(202, 9, 24, 9, 2, batLow ? red : (uint16_t)WHITE);
-  cv.fillRect(226, 11, 2, 5, batLow ? red : (uint16_t)WHITE);
-  cv.fillRect(204, 11, max(2, bat * 20 / 100), 5, fill);
+  cv.drawRoundRect(202, 8, 24, 9, 2, batLow ? red : (uint16_t)WHITE);
+  cv.fillRect(226, 10, 2, 5, batLow ? red : (uint16_t)WHITE);
+  cv.fillRect(204, 10, max(2, bat * 20 / 100), 5, fill);
 }
 void frame(const String& title, uint16_t accent, const char* hint) {
   cv.fillSprite(BG);
   cv.drawRoundRect(0, 0, 240, 135, 8, accent);
   cv.drawRoundRect(1, 1, 238, 133, 7, accent);
-  cv.fillRoundRect(5, 5, 230, 17, 5, accent);
+  // a clean, flat top bar: text sits right on the background, with a thin divider underneath
   if (clockSet()) {
     String t = stamp(h12 ? "%I:%M %p" : "%H:%M");
     if (h12 && t[0] == '0') t.remove(0, 1);
-    text(t, 11, 10, BG);
+    text(t, 9, 8, accent);
   }
   // a name only where it helps: folders, questions, paused
   String mid = title.length() ? title : String(sdOk ? "" : "NO SD");
-  if (mid.length()) text(mid, min(120 - (int)mid.length() * 3, (batPct ? 168 : 195) - (int)mid.length() * 6), 10, BG);
+  if (mid.length()) text(mid, min(120 - (int)mid.length() * 3, (batPct ? 168 : 195) - (int)mid.length() * 6), 8, WHITE);
   if (batPct) {
     String pct = String(constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100)) + "%";
-    text(pct, 195 - pct.length() * 6, 10, BG);
+    text(pct, 195 - pct.length() * 6, 8, DIM);
   }
   batteryIcon();
   text(hint, max(6, (240 - (int)strlen(hint) * 6) / 2), 123, DIM);
@@ -2277,7 +2276,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.3.2"
+#define BREE_VERSION "2.4"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2851,29 +2850,34 @@ void sprout(int x, int y, bool asleep, bool worried, bool rain) {
     y -= (int)(fabsf(sinf(t / 160.0f)) * 3);
   }
   if (act == 3) y -= (int)(fabsf(sinf(t / 130.0f)) * 9);
+  // two little leaves instead of one, so it doesn't lean lopsided
   cv.fillRect(x - 1, y - 24, 3, 7, LIME);
   cv.fillEllipse(x + 7, y - 24, 7, 4, LIME);
+  cv.fillEllipse(x - 6, y - 22, 5, 3, LIME);
   if (prefs.getInt("love", 0) >= 25) {   // flower, earned with pets
     for (int k = 0; k < 5; k++) cv.fillCircle(x + (int)(cosf(k * 1.257f) * 4), y - 25 + (int)(sinf(k * 1.257f) * 4), 3, UI_PINK);
     cv.fillCircle(x, y - 25, 2, UI_GOLD);
   }
   cv.fillCircle(x, y, 19, body);
-  // eyes
+  cv.fillEllipse(x, y + 9, 11, 7, rgb(200, 250, 210));   // soft belly patch
+  // eyes: big, round, and always carrying a little sparkle
   bool happy = act == 1 || (dancing && (t / 1800) % 2);
+  bool blink = !asleep && !happy && t % 4000 < 200;
   if (happy) {
     for (int ex : {x - 7, x + 7}) {
       cv.drawLine(ex - 3, y - 2, ex, y - 5, BG);
       cv.drawLine(ex, y - 5, ex + 3, y - 2, BG);
     }
-  } else if (asleep || t % 4000 < 200) {
+  } else if (asleep || blink) {
     cv.fillRect(x - 10, y - 3, 6, 2, BG);
     cv.fillRect(x + 5, y - 3, 6, 2, BG);
   } else {
     int look = (t / 5000) % 3 - 1;   // glances around
-    cv.fillCircle(x - 7 + look, y - 3, 3, BG);
-    cv.fillCircle(x + 7 + look, y - 3, 3, BG);
-    cv.fillCircle(x - 6 + look, y - 4, 1, WHITE);
-    cv.fillCircle(x + 8 + look, y - 4, 1, WHITE);
+    for (int ex : {x - 7 + look, x + 7 + look}) {
+      cv.fillCircle(ex, y - 3, 4, BG);
+      cv.fillCircle(ex - 1, y - 5, 2, WHITE);   // sparkle, top-left of each eye
+      cv.fillCircle(ex + 2, y - 1, 1, WHITE);   // tiny second glint
+    }
   }
   cv.fillCircle(x - 12, y + 4, 3, UI_PINK);
   cv.fillCircle(x + 12, y + 4, 3, UI_PINK);
