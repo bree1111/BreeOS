@@ -20,7 +20,7 @@
 #include <WebServer.h>
 #include <HTTPClient.h>
 #include <driver/gpio.h>
-#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
@@ -225,21 +225,27 @@ void saveSettings() {
   prefs.putBool("h12", h12); prefs.putBool("batpct", batPct); prefs.putInt("nap", napMin);
   prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
 }
-// Everything off until G0 is pressed, which restarts BreeOS
-void deepSleep() {
+// Light sleep until G0 is pressed. BreeOS pauses and carries on rather than
+// restarting, so a launcher or bootloader never gets in the way.
+void napUntilG0() {
   saveSettings();
   audioOff();
   WiFi.mode(WIFI_OFF);
-  SD.end();
   M5Cardputer.Display.setBrightness(0);
   M5Cardputer.Display.sleep();
-  gpio_hold_en(GPIO_NUM_38);   // keep the backlight pin low
-  gpio_deep_sleep_hold_en();
-  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);   // for the G0 pull-up
-  rtc_gpio_pullup_en(GPIO_NUM_0);
-  rtc_gpio_pulldown_dis(GPIO_NUM_0);
-  esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
-  esp_deep_sleep_start();
+  gpio_sleep_sel_dis(GPIO_NUM_38);   // the backlight pin stays low during sleep
+  gpio_wakeup_enable(GPIO_NUM_0, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_light_sleep_start();
+  gpio_wakeup_disable(GPIO_NUM_0);
+  gpio_set_intr_type(GPIO_NUM_0, GPIO_INTR_DISABLE);
+  while (digitalRead(0) == LOW) delay(10);   // so this press isn't a screenshot
+  M5Cardputer.Display.wakeup();
+  M5Cardputer.Display.setBrightness(bright);
+  if (mActive) {   // a paused song needs the speaker back
+    M5Cardputer.Speaker.begin();
+    M5Cardputer.Speaker.setVolume(volume);
+  }
 }
 
 // ---------- input ----------
@@ -268,7 +274,12 @@ std::vector<Key> readKeys(bool typing) {
   bool working = busy > 0 || syncing || songPlaying();
   static uint32_t idleFrom = 0;
   if (working || (changed && M5Cardputer.Keyboard.isPressed())) idleFrom = millis();
-  if (napMin && millis() - idleFrom > napMin * 60000UL) deepSleep();
+  if (napMin && millis() - idleFrom > napMin * 60000UL) {
+    napUntilG0();
+    asleep = false;
+    lastKey = idleFrom = millis();
+    return out;
+  }
   // slower processor while the screen is off and nothing is going on
   static bool slow = false;
   if ((asleep && !working) != slow) {
@@ -981,7 +992,7 @@ void settings() {
     String rows[] = {
       "Brightness   " + String(bright),
       "Screen off   " + (sleepSec ? String(sleepSec) + " s" : String("never")),
-      "Deep sleep   " + (napMin ? String(napMin) + " min" : String("never")),
+      "Sleep after  " + (napMin ? String(napMin) + " min" : String("never")),
       "Volume       " + String(volLevel()) + " / 15",
       "Mic boost    " + String(gain) + "x",
       String("Theme        ") + THEMES[accent].name,
@@ -1765,7 +1776,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.2"
+#define BREE_VERSION "2.2.1"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2541,11 +2552,6 @@ void home(int sel) {
 void setup() {
   gpio_deep_sleep_hold_dis();
   gpio_hold_dis(GPIO_NUM_38);
-  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
-    rtc_gpio_deinit(GPIO_NUM_0);
-    pinMode(0, INPUT_PULLUP);
-    while (digitalRead(0) == LOW) delay(10);
-  }
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   prefs.begin("advos");
