@@ -1024,14 +1024,130 @@ std::vector<int> makeOrder(int count, int first, int& pos) {
   }
   return o;
 }
+// ---------- album art ----------
+bool imageSize(const String& path, int& w, int& h);   // in the image viewer section
+M5Canvas art;
+bool artOk = false;
+String artFor;
+
+// Copies a picture stored inside an MP3 or FLAC to a hidden file and returns its path
+String copyPicture(File& f, uint32_t pos, uint32_t len) {
+  static uint8_t buf[1024];
+  f.seek(pos);
+  int n = f.read(buf, min((uint32_t)sizeof(buf), len));
+  for (int i = 0; i + 4 < n; i++) {
+    bool jpg = buf[i] == 0xFF && buf[i + 1] == 0xD8 && buf[i + 2] == 0xFF;
+    bool png = buf[i] == 0x89 && buf[i + 1] == 'P' && buf[i + 2] == 'N' && buf[i + 3] == 'G';
+    if (!jpg && !png) continue;
+    uint32_t left = len - i;
+    if (left > 1500000) return "";
+    String to = jpg ? "/.breeart.jpg" : "/.breeart.png";
+    File out = SD.open(to, FILE_WRITE);
+    if (!out) return "";
+    f.seek(pos + i);
+    while (left) {
+      int got = f.read(buf, min((uint32_t)sizeof(buf), left));
+      if (got <= 0 || out.write(buf, got) != (size_t)got) break;
+      left -= got;
+    }
+    out.close();
+    return left ? String("") : to;
+  }
+  return "";
+}
+String embeddedArt(const String& path) {
+  File f = SD.open(path);
+  if (!f) return "";
+  uint8_t h[10];
+  if (f.read(h, 10) != 10) return "";
+  if (!memcmp(h, "ID3", 3)) {
+    bool old = h[3] == 2;
+    uint32_t end = 10 + ((h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9]), pos = 10;
+    int head = old ? 6 : 10;
+    while (pos + head < end) {
+      uint8_t q[10];
+      f.seek(pos);
+      if (f.read(q, head) != head || !q[0]) break;
+      uint32_t len = old ? ((uint32_t)q[3] << 16 | q[4] << 8 | q[5])
+                     : h[3] == 4 ? ((uint32_t)q[4] << 21 | q[5] << 14 | q[6] << 7 | q[7])
+                                 : ((uint32_t)q[4] << 24 | q[5] << 16 | q[6] << 8 | q[7]);
+      if (!len || len > end - pos) break;
+      if (!memcmp(q, old ? "PIC" : "APIC", old ? 3 : 4)) return copyPicture(f, pos + head, len);
+      pos += head + len;
+    }
+  } else if (!memcmp(h, "fLaC", 4)) {
+    uint32_t pos = 4;
+    for (int i = 0; i < 32; i++) {
+      uint8_t q[4];
+      f.seek(pos);
+      if (f.read(q, 4) != 4) break;
+      uint32_t len = (uint32_t)q[1] << 16 | q[2] << 8 | q[3];
+      if ((q[0] & 0x7F) == 6) return copyPicture(f, pos + 4, len);
+      if (q[0] & 0x80) break;
+      pos += 4 + len;
+    }
+  }
+  return "";
+}
+// cover.jpg, folder.jpg and so on; inside an album folder, any picture will do
+String folderArt(const String& song) {
+  String dir = song.substring(0, song.lastIndexOf('/'));
+  File d = SD.open(dir);
+  if (!d) return "";
+  String any;
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    String n = f.name();
+    n = n.substring(n.lastIndexOf('/') + 1);
+    String l = lower(n);
+    bool pic = !n.startsWith(".") && (l.endsWith(".jpg") || l.endsWith(".jpeg") || l.endsWith(".png"));
+    f.close();
+    if (!pic) continue;
+    if (l.startsWith("cover") || l.startsWith("folder") || l.startsWith("front") || l.startsWith("album"))
+      return dir + "/" + n;
+    if (dir != "/music") any = dir + "/" + n;
+  }
+  return any;
+}
+bool drawArt(const String& pic) {
+  int w, h;
+  if (!pic.length() || !imageSize(pic, w, h)) return false;
+  float sc = min(72.0f / w, 72.0f / h);
+  art.fillSprite(BLACK);
+  if (lower(pic).endsWith(".png")) {
+    if (ESP.getMaxAllocHeap() < 50000) return false;   // PNGs need a lot of memory
+    return art.drawPngFile(SD, pic.c_str(), 0, 0, 72, 72, 0, 0, sc, sc, middle_center);
+  }
+  return art.drawJpgFile(SD, pic.c_str(), 0, 0, 72, 72, 0, 0, sc, sc, middle_center);
+}
+void loadArt(const String& song) {
+  if (song == artFor) return;
+  artFor = song;
+  artOk = false;
+  if (!art.getBuffer()) {
+    art.setColorDepth(16);
+    if (!art.createSprite(72, 72)) return;
+  }
+  artOk = drawArt(embeddedArt(song)) || drawArt(folderArt(song));
+}
+void freeArt() {
+  art.deleteSprite();
+  artFor = "";
+  artOk = false;
+}
+
 void drawRecord(const String& path, float progress, bool paused, float angle, int num, int total) {
   uint16_t a = UI_PURPLE;
   frame(paused ? "Paused" : "Music", a, ",/ track  x stop  s mix  ` back");
-  cv.fillCircle(50, 66, 36, BLACK);
-  for (int r = 32; r > 16; r -= 5) cv.drawCircle(50, 66, r, CARD);
-  cv.fillCircle(50, 66, 13, a);
-  cv.fillCircle(50, 66, 2, BG);
-  cv.fillCircle(50 + (int)(cosf(angle) * 25), 66 + (int)(sinf(angle) * 25), 3, WHITE);
+  if (artOk) {
+    art.pushSprite(&cv, 14, 30);
+    cv.drawRoundRect(12, 28, 76, 76, 4, a);
+  } else {          // no cover: the spinning record
+    cv.fillCircle(50, 66, 36, BLACK);
+    for (int r = 32; r > 16; r -= 5) cv.drawCircle(50, 66, r, CARD);
+    cv.fillCircle(50, 66, 13, a);
+    cv.fillCircle(50, 66, 2, BG);
+    cv.fillCircle(50 + (int)(cosf(angle) * 25), 66 + (int)(sinf(angle) * 25), 3, WHITE);
+  }
   String title = baseName(path);
   title = title.substring(0, title.lastIndexOf('.'));
   for (int i = 0; i < 3 && i * 22 < (int)title.length(); i++)
@@ -1197,11 +1313,14 @@ void nowPlaying() {
     if (!leave && millis() - drawn > 150) {
       drawn = millis();
       if (!mPaused) angle += 0.5f;
-      drawRecord(nowPath(), mProgress, mPaused, angle, mNum, mTotal);
+      String song = nowPath();
+      loadArt(song);
+      drawRecord(song, mProgress, mPaused, angle, mNum, mTotal);
     }
     delay(10);
   }
   prefs.putInt("vol", volume);
+  freeArt();
 }
 void playQueue(const std::vector<String>& list, int first) {
   if (list.empty()) return toast("No music here", UI_PINK);
@@ -1570,7 +1689,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "1.8"
+#define BREE_VERSION "1.9"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
