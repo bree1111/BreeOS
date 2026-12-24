@@ -74,6 +74,7 @@ void applyTheme(int i) {
 int bright = 130, sleepSec = 60, gain = 4, accent = 0, zone = 0;
 String ssid, wpass;
 bool h12 = false;
+bool batPct = false;   // number beside the battery icon
 const int SLEEPS[] = {0, 30, 60, 120, 300};
 const char* ZONES[] = {"PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0", "EST5EDT,M3.2.0,M11.1.0", "UTC0"};
 const char* ZNAMES[] = {"Pacific", "Mountain", "Central", "Eastern", "UTC"};
@@ -265,21 +266,34 @@ void text(const String& s, int x, int y, uint16_t color, int size = 1) {
   cv.setCursor(x, y);
   cv.print(s);
 }
+// a little meter on a dark pill, so it reads on every theme color
+void batteryIcon() {
+  int bat = constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100);
+  uint16_t red = rgb(235, 60, 60);
+  uint16_t fill = batLow || bat <= 15 ? red : bat <= 35 ? rgb(250, 200, 50) : rgb(70, 220, 100);
+  cv.fillRoundRect(198, 7, 34, 13, 3, BG);
+  cv.drawRoundRect(202, 9, 24, 9, 2, batLow ? red : (uint16_t)WHITE);
+  cv.fillRect(226, 11, 2, 5, batLow ? red : (uint16_t)WHITE);
+  cv.fillRect(204, 11, max(2, bat * 20 / 100), 5, fill);
+}
 void frame(const String& title, uint16_t accent, const char* hint) {
   cv.fillSprite(BG);
   cv.drawRoundRect(0, 0, 240, 135, 8, accent);
   cv.drawRoundRect(1, 1, 238, 133, 7, accent);
   cv.fillRoundRect(5, 5, 230, 17, 5, accent);
-  text(title, 11, 10, BG);
-  int bat = M5Cardputer.Power.getBatteryLevel();
-  if (batLow) cv.fillRoundRect(201, 7, 33, 13, 3, rgb(210, 30, 30));
-  text(String(bat) + "%", 205, 10, batLow ? (uint16_t)WHITE : BG);
-  if (clockSet()) {   // right-aligned, two characters clear of the battery
+  if (clockSet()) {
     String t = stamp(h12 ? "%I:%M %p" : "%H:%M");
     if (h12 && t[0] == '0') t.remove(0, 1);
-    text(t, 193 - t.length() * 6, 10, BG);
+    text(t, 11, 10, BG);
   }
-  if (!sdOk) text("NO SD", 104, 10, BG);
+  // a name only where it helps: folders, questions, paused
+  String mid = title.length() ? title : String(sdOk ? "" : "NO SD");
+  if (mid.length()) text(mid, min(120 - (int)mid.length() * 3, (batPct ? 168 : 195) - (int)mid.length() * 6), 10, BG);
+  if (batPct) {
+    String pct = String(constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100)) + "%";
+    text(pct, 195 - pct.length() * 6, 10, BG);
+  }
+  batteryIcon();
   text(hint, max(6, (240 - (int)strlen(hint) * 6) / 2), 123, DIM);
 }
 void show() { cv.pushSprite(0, 0); }
@@ -422,7 +436,7 @@ void record() {
       uint32_t s = (uint64_t)frames * FRAME / RATE;
       char t[8];
       snprintf(t, sizeof(t), "%02lu:%02lu", s / 60, s % 60);
-      frame(paused ? "Paused" : "Recording", UI_PINK, "Space pause     Enter save");
+      frame(paused ? "Paused" : "", UI_PINK, "Space pause     Enter save");
       if ((millis() / 500) % 2) cv.fillCircle(52, 45, 6, UI_PINK);
       text(t, 75, 35, WHITE, 3);
       for (int i = 0; i < 36; i++) {
@@ -469,7 +483,7 @@ String clockTime(int sec) {
 }
 void drawTape(const String& title, float progress, int sec, int total, bool paused, float angle) {
   uint16_t a = paused ? UI_GOLD : LIME;
-  frame(paused ? "Paused" : "Now playing", a, "Space pause  , / skip  ` stop");
+  frame(paused ? "Paused" : "", a, "Space pause  , / skip  ` stop");
   // cassette body and label
   cv.fillRoundRect(36, 26, 168, 64, 8, CARD);
   cv.drawRoundRect(36, 26, 168, 64, 8, a);
@@ -616,7 +630,7 @@ void edit(const String& path) {
       int at = 0;
       for (int i = 0; i < (int)lines.size(); i++)
         if (lines[i].indexOf('\x01') >= 0) { at = i; lines[i].replace('\x01', '_'); }
-      frame("Writing", UI_GOLD, "` save  Tab time  Fn+,/ move");
+      frame("", UI_GOLD, "` save  Tab time  Fn+,/ move");
       int top = max(0, at - 8);
       for (int i = top; i < (int)lines.size() && i < top + 9; i++)
         text(lines[i], 10, 28 + (i - top) * 10, WHITE);
@@ -639,7 +653,7 @@ void library(bool notes) {
     if (redraw || millis() - drawn > 5000) {
       redraw = false;
       drawn = millis();
-      frame(notes ? "Notepad" : "Recorder", accent, "Enter open  R rename  Del  ` back");
+      frame("", accent, "Enter open  R rename  Del  ` back");
       int total = items.size() + 1, top = max(0, sel - 4);
       for (int i = top; i < total && i < top + 5; i++) {
         int y = 27 + (i - top) * 19;
@@ -699,7 +713,7 @@ bool connectWifi() {
   syncing = false;
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), wpass.c_str());
-  frame("Wi-Fi", CYAN_, "` cancel");
+  frame("", CYAN_, "` cancel");
   text("Connecting...", 81, 62, WHITE);
   show();
   uint32_t start = millis();
@@ -899,7 +913,7 @@ void transfer() {
   upFailed = 0;
   WiFi.setSleep(false);   // faster transfers
   server.begin();
-  frame("File transfer", LIME, "` stop");
+  frame("", LIME, "` stop");
   text("On the same Wi-Fi, open:", 12, 32, DIM);
   text("http://" + WiFi.localIP().toString(), 12, 46, WHITE);
   text("User:  bree", 12, 70, WHITE);
@@ -928,12 +942,13 @@ void settings() {
       String("Theme        ") + THEMES[accent].name,
       String("Time zone    ") + ZNAMES[zone],
       String("Clock        ") + (h12 ? "12h" : "24h"),
+      String("Battery %    ") + (batPct ? "On" : "Off"),
       "Wi-Fi name   " + ssid.substring(0, 20),
       "Wi-Fi pass   " + String(wpass.length() ? "******" : ""),
       "Sync clock now",
       "Reset settings"};
-    frame("Settings", CYAN_, ", / change  Enter edit  ` back");
-    int top = sel > 9 ? 1 : 0;   // scroll to reach the last row
+    frame("", CYAN_, ", / change  Enter edit  ` back");
+    int top = max(0, sel - 9);   // scroll to reach the last rows
     for (int i = 0; i < 10; i++) {
       if (i + top == sel) cv.fillRoundRect(8, 26 + i * 9, 224, 10, 3, CYAN_);
       text(rows[i + top], 14, 27 + i * 9, i + top == sel ? BG : WHITE);
@@ -944,13 +959,13 @@ void settings() {
       if (k.esc) {
         prefs.putInt("bri", bright); prefs.putInt("slp", sleepSec); prefs.putInt("vol", volume);
         prefs.putInt("gain", gain); prefs.putInt("theme", accent); prefs.putInt("zone", zone);
-        prefs.putBool("h12", h12); prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
+        prefs.putBool("h12", h12); prefs.putBool("batpct", batPct); prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
         setenv("TZ", ZONES[zone], 1);
         tzset();
         return;
       }
-      if (k.up) sel = (sel + 10) % 11;
-      if (k.down) sel = (sel + 1) % 11;
+      if (k.up) sel = (sel + 11) % 12;
+      if (k.down) sel = (sel + 1) % 12;
       if (d && sel == 0) M5Cardputer.Display.setBrightness(bright = constrain(bright + d * 25, 30, 255));
       if (d && sel == 1) {
         int i = 0;
@@ -962,7 +977,8 @@ void settings() {
       if (d && sel == 4) applyTheme(accent = (accent + d + THEME_COUNT) % THEME_COUNT);
       if (d && sel == 5) zone = (zone + d + 5) % 5;
       if (d && sel == 6) h12 = !h12;
-      if (k.enter && sel == 10 && confirmDelete("Reset all settings?")) {
+      if (d && sel == 7) batPct = !batPct;
+      if (k.enter && sel == 11 && confirmDelete("Reset all settings?")) {
         prefs.clear();
         WiFi.persistent(true);
         WiFi.mode(WIFI_STA);
@@ -970,9 +986,9 @@ void settings() {
         delay(200);
         ESP.restart();
       }
-      if (k.enter && sel == 7) prompt("Wi-Fi name", ssid, 32);
-      if (k.enter && sel == 8) prompt("Wi-Fi password", wpass, 63);
-      if (k.enter && sel == 9 && connectWifi()) {
+      if (k.enter && sel == 8) prompt("Wi-Fi name", ssid, 32);
+      if (k.enter && sel == 9) prompt("Wi-Fi password", wpass, 63);
+      if (k.enter && sel == 10 && connectWifi()) {
         toast(clockSet() ? "Clock set" : "No time received", clockSet() ? LIME : UI_PINK);
         WiFi.mode(WIFI_OFF);
       }
@@ -1138,7 +1154,7 @@ void freeArt() {
 String songTitle(const String& path);
 void drawRecord(const String& path, float progress, bool paused, float angle, int num, int total) {
   uint16_t a = UI_PURPLE;
-  frame(paused ? "Paused" : "Music", a, ",/ skip  space pause  x stop  s mix");
+  frame(paused ? "Paused" : "", a, ",/ skip  space pause  x stop  s mix");
   if (artOk) {
     art.pushSprite(&cv, 14, 30);
     cv.drawRoundRect(12, 28, 76, 76, 4, a);
@@ -1361,7 +1377,7 @@ void music() {
     int total = 1 + dirs.size() + files.size(), nd = dirs.size();
     if (millis() - drawn > 3000) {
       drawn = millis();
-      frame(dir == "/music" ? String("Music") : baseName(dir).substring(0, 14), UI_PURPLE,
+      frame(dir == "/music" ? String("") : baseName(dir).substring(0, 14), UI_PURPLE,
             shuffled ? "p player  s shuffle: ON  ` back" : "p player  s shuffle: off  ` back");
       for (int i = max(0, sel - 4), y = 27; i < total && y < 115; i++, y += 19) {
         String label = i == 0 ? String("> Play all") : i <= nd ? "[" + baseName(dirs[i - 1]) + "]" : baseName(files[i - 1 - nd]);
@@ -1472,12 +1488,12 @@ struct Place { String label; float lat, lon; bool us; };
 // Returns true once a location has been chosen and saved
 bool chooseLocation() {
   String q = "";
-  if (!prompt("City or US ZIP code", q, 30)) return false;
+  if (!prompt("City or ZIP code", q, 30)) return false;
   q.trim();
   int comma = q.indexOf(',');
   if (comma >= 0) q.remove(comma);   // the list below shows the state
   if (!q.length() || !connectWifi()) return false;
-  frame("Weather", CYAN_, "");
+  frame("", CYAN_, "");
   text("Searching...", 84, 62, WHITE);
   show();
   bool zip = q.length() == 5;
@@ -1571,8 +1587,7 @@ String weatherStamp;
 
 void drawWeather(const String& j, int page, bool metric) {
   int cur = j.indexOf("\"current\":{"), day = j.indexOf("\"daily\":{");
-  const char* titles[] = {"Weather now", "Details", "This week"};
-  frame(titles[page], CYAN_, ",/ page  Tab place  u F/C  ` back");
+  frame("", CYAN_, ",/ page  Tab place  u F/C  ` back");
   if (cur < 0 || day < 0) {
     text("Couldn't get weather", 60, 58, WHITE);
     text("r to try again", 78, 74, DIM);
@@ -1671,7 +1686,7 @@ void weather() {
     bool fresh = j.length() && ((fetchedAt && millis() - fetchedAt < 1800000UL) ||
                                 (clockSet() && when && time(nullptr) - when < 1800));
     if ((force || !fresh) && connectWifi()) {
-      frame("Weather", CYAN_, "");
+      frame("", CYAN_, "");
       text("Checking the sky...", 63, 62, WHITE);
       show();
       if (fetchForecast(metric)) {
@@ -1700,7 +1715,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.0"
+#define BREE_VERSION "2.1"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -1736,7 +1751,7 @@ std::vector<String> runCommand(const String& cmd, const String& card) {
   return {"Unknown command: " + cmd, "Type help"};
 }
 void systemApp() {
-  frame("System", LIME, "");
+  frame("", LIME, "");
   text("Reading SD card...", 66, 62, WHITE);
   show();
   String card = "SD: not detected";
@@ -1762,7 +1777,7 @@ void systemApp() {
     }
     if (!drawn || millis() - drawn > 1000) {
       drawn = millis();
-      frame("System", LIME, "type help for commands    ` back");
+      frame("", LIME, "type help for commands    ` back");
       std::vector<String> lines = out;
       int gap = 11;
       if (lines.empty()) {
@@ -1985,11 +2000,11 @@ void showLines(const String& title, const std::vector<String>& lines) {
 }
 void storageScreen() {
   cardStale = true;
-  frame("Storage", CYAN_, "` back");
+  frame("", CYAN_, "` back");
   text("Reading card...", 75, 62, WHITE);
   show();
   readCard();
-  frame("Storage", CYAN_, "` back");
+  frame("", CYAN_, "` back");
   int used = cardTotal ? (int)(216 * (cardTotal - cardFree) / cardTotal) : 0;
   text("Total  " + fileSize(cardTotal), 12, 32, WHITE);
   text("Used   " + fileSize(cardTotal - cardFree), 12, 46, UI_PINK);
@@ -2021,7 +2036,7 @@ void fileInfo(const String& p) {
                                String(dir ? "Folder, " + String(count) + " items" : String("File")),
                                "Size " + fileSize(bytes)};
   if (when > 1700000000) lines.push_back("Changed " + stamp(h12 ? "%b %d %Y %I:%M %p" : "%b %d %Y %H:%M", when));
-  showLines("Info", lines);
+  showLines("", lines);
 }
 bool removeTree(const String& p, int depth = 0) {
   if (!isDir(p)) return SD.remove(p);
@@ -2125,7 +2140,7 @@ void fileManager() {
     String cur = !total ? String("") : sel < nd ? dirs[sel] : files[sel - nd];
     if (redraw) {
       redraw = false;
-      frame(dir == "/" ? String("SD card") : baseName(dir).substring(0, 14), CYAN_, "Enter open   m menu   ` back");
+      frame(dir == "/" ? String("") : baseName(dir).substring(0, 14), CYAN_, "Enter open   m menu   ` back");
       if (!total) text("Empty folder. Press m", 57, 62, DIM);
       for (int i = max(0, sel - 4), y = 27; i < total && y < 115; i++, y += 19) {
         String p = i < nd ? dirs[i] : files[i - nd];
@@ -2399,7 +2414,7 @@ void dashboard() {
   show();
 }
 void homeHelp() {
-  showLines("Home keys", {", /  or Enter   open the menu",
+  showLines("", {", /  or Enter   open the menu",
                           "p   music player    space  pause",
                           "x   stop music      ; .    volume",
                           "h   pet Sprout      f      feed",
@@ -2410,7 +2425,7 @@ void homeHelp() {
 }
 
 void home(int sel) {
-  frame("BreeOS", CYAN_, ", left    ` home    right /");
+  frame("", CYAN_, ", left    ` home    right /");
   const char* names[] = {"Recorder", "Notepad", "Music", "Transfer", "Settings", "Weather", "System", "Files", "Photos"};
   const uint16_t cols[] = {UI_PINK, UI_GOLD, UI_PURPLE, LIME, CYAN_, UI_BLUE, UI_ORANGE, UI_SAND, UI_MINT};
   uint16_t c = cols[sel];
@@ -2486,6 +2501,7 @@ void setup() {
   applyTheme(accent);
   zone = prefs.getInt("zone", 0);
   h12 = prefs.getBool("h12", false);
+  batPct = prefs.getBool("batpct", false);
   ssid = prefs.getString("ssid", "");
   wpass = prefs.getString("wpass", "");
   setenv("TZ", ZONES[zone], 1);
