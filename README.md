@@ -126,6 +126,7 @@ BreeOS uses the following projects and services:
 ![Menu Recorder](assets/menu-recorder.bmp)
 ![Voice Memo Playing](assets/voice-playing.bmp)
 ![Recording](assets/recording.bmp)
+![Music Now Playing](assets/album-cover-art.bmp)
 ![Music Now Playing](assets/music-playing.bmp)
 ![Weather](assets/weather-1.bmp)
 ![Weather 2](assets/weather-2.bmp)
