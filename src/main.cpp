@@ -1135,9 +1135,10 @@ void freeArt() {
   artOk = false;
 }
 
+String songTitle(const String& path);
 void drawRecord(const String& path, float progress, bool paused, float angle, int num, int total) {
   uint16_t a = UI_PURPLE;
-  frame(paused ? "Paused" : "Music", a, ",/ track  x stop  s mix  ` back");
+  frame(paused ? "Paused" : "Music", a, ",/ skip  space pause  x stop  s mix");
   if (artOk) {
     art.pushSprite(&cv, 14, 30);
     cv.drawRoundRect(12, 28, 76, 76, 4, a);
@@ -1148,8 +1149,7 @@ void drawRecord(const String& path, float progress, bool paused, float angle, in
     cv.fillCircle(50, 66, 2, BG);
     cv.fillCircle(50 + (int)(cosf(angle) * 25), 66 + (int)(sinf(angle) * 25), 3, WHITE);
   }
-  String title = baseName(path);
-  title = title.substring(0, title.lastIndexOf('.'));
+  String title = songTitle(path);
   for (int i = 0; i < 3 && i * 22 < (int)title.length(); i++)
     text(title.substring(i * 22, i * 22 + 22), 96, 30 + i * 11, WHITE);
   String album = baseName(path.substring(0, path.lastIndexOf('/')));
@@ -1183,7 +1183,18 @@ String nowPath() {
 }
 String songTitle(const String& path) {
   String n = baseName(path);
-  return n.substring(0, n.lastIndexOf('.'));
+  n = n.substring(0, n.lastIndexOf('.'));
+  int i = 0;
+  while (i < 3 && isDigit(n[i])) i++;
+  if (!i) return n;
+  int j = i;
+  while (n[j] == ' ') j++;
+  bool mark = n[j] == '.' || n[j] == '-' || n[j] == '_';
+  if (mark) j++;
+  // only a track number if it looks like one, so "99 Luftballons" stays whole
+  if (!(n[0] == '0' && j > i) && !(mark && (n[j] == ' ' || n[j - 1] == '_'))) return n;
+  while (n[j] == ' ') j++;
+  return j < (int)n.length() ? n.substring(j) : n;
 }
 void closeTrack(bool cutSound) {
   if (mGen) {
@@ -1689,7 +1700,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "1.9"
+#define BREE_VERSION "2.0"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2333,7 +2344,7 @@ void dashboard() {
   }
 
   // weather card
-  cv.fillRoundRect(8, 61, 110, 42, 7, CARD);
+  cv.fillRoundRect(8, 63, 110, 48, 7, CARD);
   bool metric = prefs.getBool("metric", false), rain = false;
   String j = prefs.isKey("wname") && prefs.getString("wkey", "") == weatherKey(metric) ? prefs.getString("wj", "") : String("");
   time_t when = prefs.getULong("wat", 0);
@@ -2342,43 +2353,60 @@ void dashboard() {
   if (c >= 0 && recent) {
     int code = jsonNum(j, c, "weather_code");
     rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
-    miniSky(23, 76, code, jsonNum(j, c, "is_day") > 0);
-    text(whole(jsonNum(j, c, "temperature_2m")) + (metric ? "C" : "F"), 42, 68, WHITE, 2);
-    text(String(sky(code)).substring(0, 16), 14, 91, DIM);
+    miniSky(23, 81, code, jsonNum(j, c, "is_day") > 0);
+    text(whole(jsonNum(j, c, "temperature_2m")) + (metric ? "C" : "F"), 42, 73, WHITE, 2);
+    text(String(sky(code)).substring(0, 16), 14, 98, DIM);
   } else {
-    text("Weather", 14, 69, DIM);
-    text(prefs.isKey("wname") ? "r to update" : "set in menu", 14, 85, WHITE);
+    text("Weather", 14, 74, DIM);
+    text(prefs.isKey("wname") ? "r to update" : "set in menu", 14, 92, WHITE);
   }
 
   // battery and storage card
-  cv.fillRoundRect(122, 61, 110, 42, 7, CARD);
+  cv.fillRoundRect(122, 63, 110, 48, 7, CARD);
   int bat = constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100);
-  text("Bat " + String(bat) + "%", 128, 65, WHITE);
-  cv.fillRect(128, 75, 98, 4, BG);
-  cv.fillRect(128, 75, bat * 98 / 100, 4, batLow ? UI_PINK : LIME);
-  text(!sdOk ? String("No SD card") : fileSize(cardFree) + " free", 128, 84, WHITE);
-  cv.fillRect(128, 94, 98, 4, BG);
-  if (sdOk && cardTotal) cv.fillRect(128, 94, (int)(98 * (cardTotal - cardFree) / cardTotal), 4, CYAN_);
+  text("Bat " + String(bat) + "%", 128, 69, WHITE);
+  cv.fillRect(128, 80, 98, 4, BG);
+  cv.fillRect(128, 80, bat * 98 / 100, 4, batLow ? UI_PINK : LIME);
+  text(!sdOk ? String("No SD card") : fileSize(cardFree) + " free", 128, 91, WHITE);
+  cv.fillRect(128, 102, 98, 4, BG);
+  if (sdOk && cardTotal) cv.fillRect(128, 102, (int)(98 * (cardTotal - cardFree) / cardTotal), 4, CYAN_);
 
   bool night = hour >= 22 || (hour >= 0 && hour < 6);
   sprout(197, 33, night, batLow, rain);
   const char* msg = batLow ? "I'm getting hungry..." : night ? "Sweet dreams" : rain ? "Take an umbrella!"
                     : hour < 0 ? "Nice to see you" : hour < 12 ? "Good morning!" : hour < 17 ? "Good afternoon!" : "Good evening!";
-  String say = millis() < sproutUntil ? sproutSays : String(msg);
-  text(say, 120 - say.length() * 3, 105, UI_GOLD);
-  String song = mActive ? nowPath() : prefs.getString("lastp", "");
-  if (song.length()) {
-    String line = String(mActive ? (mPaused ? "Paused: " : "Playing: ") : "Last: ") + songTitle(song);
-    if (line.length() > 36) {   // scroll long titles
+  // one line at the bottom: Sprout talking, a warning, the song, or a greeting
+  const int y = 119;
+  if (millis() < sproutUntil || batLow || !mActive) {
+    String say = millis() < sproutUntil ? sproutSays
+                 : !batLow && millis() < 10000 ? String("Press i for help") : String(msg);
+    text(say, 120 - say.length() * 3, y, UI_GOLD);
+  } else {
+    String line = songTitle(nowPath());
+    if (mPaused) line = "Paused: " + line;
+    if (line.length() > 33) {   // scroll long titles
       String loop = line + "    ";
       int at = (millis() / 300) % loop.length();
-      line = (loop + loop).substring(at, at + 36);
+      line = (loop + loop).substring(at, at + 33);
     }
-    text(line, 120 - line.length() * 3, 115, mActive ? CYAN_ : DIM);
+    int x = 120 - (line.length() * 6 + 12) / 2;
+    uint16_t c = mPaused ? DIM : CYAN_;
+    cv.fillCircle(x + 2, y + 6, 2, c);   // little music note
+    cv.drawFastVLine(x + 4, y - 1, 7, c);
+    cv.drawFastHLine(x + 4, y - 1, 4, c);
+    text(line, x + 12, y, c);
   }
-  const char* hint = (millis() / 4000) % 2 ? "p player  space pause  x stop  j jump" : "Enter menu  h pet  f feed  c chat";
-  text(hint, 120 - strlen(hint) * 3, 124, DIM);
   show();
+}
+void homeHelp() {
+  showLines("Home keys", {", /  or Enter   open the menu",
+                          "p   music player    space  pause",
+                          "x   stop music      ; .    volume",
+                          "h   pet Sprout      f      feed",
+                          "j   jump            c      chat",
+                          "r   refresh weather",
+                          "G0  screenshot",
+                          "hold G0  rotate the screen"});
 }
 
 void home(int sel) {
@@ -2503,6 +2531,7 @@ void loop() {
     redraw = true;
     if (atHome) {
       if (k.enter || k.left || k.right) atHome = false;
+      if (k.c == 'i') homeHelp();
       if (k.c == 'h') sproutDo(1);
       if (k.c == 'f') sproutDo(2);
       if (k.c == 'j') sproutDo(3);
