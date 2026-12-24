@@ -74,7 +74,7 @@ void applyTheme(int i) {
   for (int k = 0; k < 9; k++) *dst[k] = t.c[k];
 }
 
-int bright = 130, sleepSec = 60, gain = 4, accent = 0, zone = 0;
+int bright = 80, sleepSec = 60, gain = 4, accent = 0, zone = 0;
 String ssid, wpass;
 bool h12 = false;
 bool batPct = false;   // number beside the battery icon
@@ -226,6 +226,17 @@ void saveSettings() {
   prefs.putBool("h12", h12); prefs.putBool("batpct", batPct); prefs.putInt("nap", napMin);
   prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
 }
+bool keysReset = false;   // tells readKeys to forget which keys were down
+// The keyboard chip queues key presses while we're busy: read them all and drop them.
+// Its interrupt pin (11) stays low while key events are waiting.
+void flushKeys() {
+  for (int i = 0; i < 64 && (i < 4 || digitalRead(11) == LOW); i++) {
+    M5Cardputer.update();
+    delay(2);
+  }
+  M5Cardputer.Keyboard.isChange();
+  keysReset = true;
+}
 // Light sleep until G0 is pressed. BreeOS pauses and carries on rather than
 // restarting, so a launcher or bootloader never gets in the way.
 void napUntilG0() {
@@ -241,13 +252,7 @@ void napUntilG0() {
   gpio_wakeup_disable(GPIO_NUM_0);
   gpio_set_intr_type(GPIO_NUM_0, GPIO_INTR_DISABLE);
   while (digitalRead(0) == LOW) delay(10);   // so this press isn't a screenshot
-  // The keyboard chip queued anything typed during sleep: read it all and drop it.
-  // Its interrupt pin (11) stays low while key events are waiting.
-  for (int i = 0; i < 64 && (i < 4 || digitalRead(11) == LOW); i++) {
-    M5Cardputer.update();
-    delay(2);
-  }
-  M5Cardputer.Keyboard.isChange();
+  flushKeys();   // drop anything typed during sleep
   M5Cardputer.Display.wakeup();
   M5Cardputer.Display.setBrightness(bright);
   if (mActive) {   // a paused song needs the speaker back
@@ -263,6 +268,7 @@ std::vector<Key> readKeys(bool typing) {
   static std::vector<char> prev;
   static bool pe, pd, pt;
   std::vector<Key> out;
+  if (keysReset) { keysReset = false; prev.clear(); pe = pd = pt = false; }
   M5Cardputer.update();
   pollSync();
   pollBattery();
@@ -2271,7 +2277,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.3.1"
+#define BREE_VERSION "2.3.2"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2445,6 +2451,11 @@ void viewImages(const std::vector<String>& list, int i) {
         if (k.c == ' ') { label = !label; step = 2; }   // redraw
       }
     };
+    cv.fillRoundRect(60, 52, 120, 30, 8, CARD);   // over whatever is on screen now
+    cv.drawRoundRect(60, 52, 120, 30, 8, CYAN_);
+    text("Loading...", 90, 63, WHITE);
+    show();
+    uint32_t loadStart = millis();
     cv.fillSprite(BLACK);
     AnimatedGIF* gif = nullptr;
     bool ok = false;
@@ -2469,6 +2480,7 @@ void viewImages(const std::vector<String>& list, int i) {
     }
     if (!ok) text("Can't show this picture", 51, 62, UI_PINK);
     if (!gif || !ok) { caption(); show(); }
+    if (millis() - loadStart > 250) flushKeys();   // no skipping ahead from extra presses
     while (!quit && !step) {
       if (gif && ok) {
         uint32_t start = millis();
@@ -3052,7 +3064,7 @@ void setup() {
   prefs.begin("advos");
   rot = prefs.getInt("rot2", (prefs.getInt("rot", 1) + 3) % 4);
   volume = prefs.getInt("vol", 150);
-  bright = prefs.getInt("bri", 130);
+  bright = prefs.getInt("bri", 80);
   sleepSec = prefs.getInt("slp", 60);
   gain = prefs.getInt("gain", 4);
   accent = constrain(prefs.getInt("theme", 0), 0, THEME_COUNT - 1);
