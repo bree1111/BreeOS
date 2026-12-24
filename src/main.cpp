@@ -458,12 +458,31 @@ void record() {
   c.wave.samplerate = RATE;
   c.mpeg.mode = MONO;
   c.mpeg.bitr = 64;
+  // The encoder needs about 90 KB in one piece, so free what we can first
+  musicStop();
+  WiFi.mode(WIFI_OFF);
+  syncing = false;
+  struct SmallScreen {   // puts the full-colour screen buffer back on the way out
+    bool on = false;
+    ~SmallScreen() {
+      if (!on) return;
+      cv.deleteSprite();
+      cv.setColorDepth(16);
+      cv.createSprite(240, 135);
+    }
+  } small;
   shine_t enc = shine_initialise(&c);
-  if (!enc) return toast("Out of memory", UI_PINK);
+  if (!enc) {            // still too tight: record with a half-size screen buffer
+    cv.deleteSprite();
+    enc = shine_initialise(&c);
+    cv.setColorDepth(8);
+    cv.createSprite(240, 135);
+    small.on = true;
+  }
+  if (!enc) return toast("Out of memory: restart", UI_PINK);
   File f = SD.open(path, FILE_WRITE);
   if (!f) { shine_close(enc); return toast("Can't write to SD", UI_PINK); }
 
-  musicStop();
   if (!M5Cardputer.Mic.begin()) {
     f.close(); shine_close(enc); audioOff();
     return toast("Mic failed to start", UI_PINK);
@@ -2252,7 +2271,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.3"
+#define BREE_VERSION "2.3.1"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
