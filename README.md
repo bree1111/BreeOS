@@ -4,7 +4,7 @@
 
 BreeOS is a lightweight, minimalist custom firmware project that transforms the Cardputer ADV into a pocket-sized personal media device.
 
-BreeOS brings together voice recording, music playback, note-taking, photo viewing, weather, system information, and wireless file management in one compact device.
+BreeOS brings together voice recording, music playback, note-taking, photo viewing, weather, system information, wireless file management, and power-saving features in one compact device.
 
 ## Features
 
@@ -27,7 +27,9 @@ BreeOS brings together voice recording, music playback, note-taking, photo viewi
 - ⌨️ **System Commands** — Access system information, memory, battery, storage, network details, and other utilities through a built-in command interface.
 - 📡 **Wireless File Transfer** — Upload and download files through a web browser over Wi-Fi.
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi.
-- ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, accent colors, time zone, and clock format.
+- ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, accent colors, time zone, clock format, and deep sleep behavior.
+- 🔋 **CPU Power Saving** — Automatically reduce processor speed when the display is off and the device is otherwise idle.
+- 🌙 **Deep Sleep** — Automatically enter deep sleep after a configurable period of inactivity to conserve battery power. Choose never, 5, 10, or 30 minutes in Settings.
 - 🔇 **Audio Power Management** — Shut down the audio chip after recording and when nothing is playing to help eliminate unwanted headphone humming.
 
 ## Installation
@@ -98,6 +100,11 @@ BreeOS uses the following folders:
 
 - Wi-Fi credentials can be configured in Settings. Wi-Fi is needed for clock synchronization, weather, and File Transfer.
 - Music continues playing while navigating other screens. Press `` ` `` in the music player to return without stopping playback.
+- The processor automatically slows down when the display is off and nothing is happening.
+- Deep sleep starts after 10 minutes of inactivity by default. This can be changed under **Settings → Deep sleep**, with options for never, 5, 10, or 30 minutes.
+- Only the **G0 button** wakes the device from deep sleep. The keyboard does not wake it.
+- Waking from deep sleep restarts BreeOS at the home screen. The clock remains blank until Wi-Fi synchronizes the time.
+- BreeOS stays awake while music is playing, a voice memo is being recorded or played, or File Transfer is open.
 - Recording, memo playback, File Transfer, and deleting, renaming, or pasting files in Files stop background music.
 - The audio chip is shut down after recording and whenever nothing is playing to help prevent unwanted humming. Please test with earbuds, as audio behavior can vary.
 - File Transfer and weather lookups are **not encrypted**. Only use File Transfer on a network you trust.
@@ -124,8 +131,8 @@ BreeOS uses the following projects and services:
 
 ![Home Screen](assets/home-screen.bmp)
 ![Menu Recorder](assets/menu-recorder.bmp)
-![Menu Recorder](assets/menu-music.bmp)
-![Menu Recorder](assets/menu-notepad.bmp)
+![Menu Music](assets/menu-music.bmp)
+![Menu Notepad](assets/menu-notepad.bmp)
 ![Recorder Playing](assets/recording-playing.bmp)
 ![Recording](assets/recording.bmp)
 ![Music Playing](assets/music-playing.bmp)
