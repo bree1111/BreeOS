@@ -240,6 +240,13 @@ void napUntilG0() {
   gpio_wakeup_disable(GPIO_NUM_0);
   gpio_set_intr_type(GPIO_NUM_0, GPIO_INTR_DISABLE);
   while (digitalRead(0) == LOW) delay(10);   // so this press isn't a screenshot
+  // The keyboard chip queued anything typed during sleep: read it all and drop it.
+  // Its interrupt pin (11) stays low while key events are waiting.
+  for (int i = 0; i < 64 && (i < 4 || digitalRead(11) == LOW); i++) {
+    M5Cardputer.update();
+    delay(2);
+  }
+  M5Cardputer.Keyboard.isChange();
   M5Cardputer.Display.wakeup();
   M5Cardputer.Display.setBrightness(bright);
   if (mActive) {   // a paused song needs the speaker back
@@ -1776,7 +1783,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.2.1"
+#define BREE_VERSION "2.2.2"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
