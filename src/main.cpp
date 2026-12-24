@@ -19,6 +19,8 @@
 #include <sys/time.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
+#include <driver/gpio.h>
+#include <driver/rtc_io.h>
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
@@ -75,6 +77,7 @@ int bright = 130, sleepSec = 60, gain = 4, accent = 0, zone = 0;
 String ssid, wpass;
 bool h12 = false;
 bool batPct = false;   // number beside the battery icon
+int napMin = 10;       // minutes idle before deep sleep, 0 = never
 const int SLEEPS[] = {0, 30, 60, 120, 300};
 const char* ZONES[] = {"PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0", "EST5EDT,M3.2.0,M11.1.0", "UTC0"};
 const char* ZNAMES[] = {"Pacific", "Mountain", "Central", "Eastern", "UTC"};
@@ -212,6 +215,33 @@ void pollBattery() {
   batCrit = crit == 3;
 }
 
+// ---------- power ----------
+int busy = 0;   // above 0 while something must not be slowed down or put to sleep
+struct Busy { Busy() { busy++; } ~Busy() { busy--; } };
+bool songPlaying();   // in the music section
+void saveSettings() {
+  prefs.putInt("bri", bright); prefs.putInt("slp", sleepSec); prefs.putInt("vol", volume);
+  prefs.putInt("gain", gain); prefs.putInt("theme", accent); prefs.putInt("zone", zone);
+  prefs.putBool("h12", h12); prefs.putBool("batpct", batPct); prefs.putInt("nap", napMin);
+  prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
+}
+// Everything off until G0 is pressed, which restarts BreeOS
+void deepSleep() {
+  saveSettings();
+  audioOff();
+  WiFi.mode(WIFI_OFF);
+  SD.end();
+  M5Cardputer.Display.setBrightness(0);
+  M5Cardputer.Display.sleep();
+  gpio_hold_en(GPIO_NUM_38);   // keep the backlight pin low
+  gpio_deep_sleep_hold_en();
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);   // for the G0 pull-up
+  rtc_gpio_pullup_en(GPIO_NUM_0);
+  rtc_gpio_pulldown_dis(GPIO_NUM_0);
+  esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
+  esp_deep_sleep_start();
+}
+
 // ---------- input ----------
 struct Key { char c = 0; bool enter = false, del = false, esc = false, up = false, down = false, left = false, right = false; bool tab = false; };
 
@@ -235,6 +265,17 @@ std::vector<Key> readKeys(bool typing) {
     asleep = true;
     M5Cardputer.Display.setBrightness(0);
   }
+  bool working = busy > 0 || syncing || songPlaying();
+  static uint32_t idleFrom = 0;
+  if (working || (changed && M5Cardputer.Keyboard.isPressed())) idleFrom = millis();
+  if (napMin && millis() - idleFrom > napMin * 60000UL) deepSleep();
+  // slower processor while the screen is off and nothing is going on
+  static bool slow = false;
+  if ((asleep && !working) != slow) {
+    slow = !slow;
+    setCpuFrequencyMhz(slow ? 80 : 240);
+  }
+  if (slow) delay(40);   // check the keys less often
   if (!changed) return out;
   auto s = M5Cardputer.Keyboard.keysState();
   for (char c : s.word) {
@@ -388,6 +429,7 @@ constexpr int RATE = 32000, FRAME = 1152;
 int16_t pcm[4][FRAME];
 
 void record() {
+  Busy working;
   if (batCrit) return toast("Battery too low to record", UI_PINK);
   String path = nextName("/rec", "memo", "mp3");
   if (!path.length()) return toast("Memo folder is full", UI_PINK);
@@ -530,6 +572,7 @@ void play(const Item& it) {
   auto* src = new AudioFileSourceSD(it.path.c_str());
   auto* out = new Out();
   auto* mp3 = new AudioGeneratorMP3();
+  Busy working;
   if (mp3->begin(src, out)) {
     uint32_t drawn = 0;
     bool quit = false, paused = false;
@@ -905,6 +948,7 @@ void makeFolder() {
   goBack(d, !ok);
 }
 void transfer() {
+  Busy working;
   musicStop();
   if (!sdOk && !mountSD()) return toast("SD card not detected", UI_PINK);
   if (!connectWifi()) return;
@@ -937,6 +981,7 @@ void settings() {
     String rows[] = {
       "Brightness   " + String(bright),
       "Screen off   " + (sleepSec ? String(sleepSec) + " s" : String("never")),
+      "Deep sleep   " + (napMin ? String(napMin) + " min" : String("never")),
       "Volume       " + String(volLevel()) + " / 15",
       "Mic boost    " + String(gain) + "x",
       String("Theme        ") + THEMES[accent].name,
@@ -957,28 +1002,32 @@ void settings() {
     for (auto& k : readKeys(false)) {
       int d = k.right - k.left;
       if (k.esc) {
-        prefs.putInt("bri", bright); prefs.putInt("slp", sleepSec); prefs.putInt("vol", volume);
-        prefs.putInt("gain", gain); prefs.putInt("theme", accent); prefs.putInt("zone", zone);
-        prefs.putBool("h12", h12); prefs.putBool("batpct", batPct); prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
+        saveSettings();
         setenv("TZ", ZONES[zone], 1);
         tzset();
         return;
       }
-      if (k.up) sel = (sel + 11) % 12;
-      if (k.down) sel = (sel + 1) % 12;
+      if (k.up) sel = (sel + 12) % 13;
+      if (k.down) sel = (sel + 1) % 13;
       if (d && sel == 0) M5Cardputer.Display.setBrightness(bright = constrain(bright + d * 25, 30, 255));
       if (d && sel == 1) {
         int i = 0;
         while (i < 4 && SLEEPS[i] != sleepSec) i++;
         sleepSec = SLEEPS[(i + d + 5) % 5];
       }
-      if (d && sel == 2) { stepVolume(d); M5Cardputer.Speaker.setVolume(volume); }
-      if (d && sel == 3) gain = constrain(gain + d, 1, 8);
-      if (d && sel == 4) applyTheme(accent = (accent + d + THEME_COUNT) % THEME_COUNT);
-      if (d && sel == 5) zone = (zone + d + 5) % 5;
-      if (d && sel == 6) h12 = !h12;
-      if (d && sel == 7) batPct = !batPct;
-      if (k.enter && sel == 11 && confirmDelete("Reset all settings?")) {
+      if (d && sel == 2) {
+        const int NAPS[] = {0, 5, 10, 30};
+        int i = 0;
+        while (i < 3 && NAPS[i] != napMin) i++;
+        napMin = NAPS[(i + d + 4) % 4];
+      }
+      if (d && sel == 3) { stepVolume(d); M5Cardputer.Speaker.setVolume(volume); }
+      if (d && sel == 4) gain = constrain(gain + d, 1, 8);
+      if (d && sel == 5) applyTheme(accent = (accent + d + THEME_COUNT) % THEME_COUNT);
+      if (d && sel == 6) zone = (zone + d + 5) % 5;
+      if (d && sel == 7) h12 = !h12;
+      if (d && sel == 8) batPct = !batPct;
+      if (k.enter && sel == 12 && confirmDelete("Reset all settings?")) {
         prefs.clear();
         WiFi.persistent(true);
         WiFi.mode(WIFI_STA);
@@ -986,9 +1035,9 @@ void settings() {
         delay(200);
         ESP.restart();
       }
-      if (k.enter && sel == 8) prompt("Wi-Fi name", ssid, 32);
-      if (k.enter && sel == 9) prompt("Wi-Fi password", wpass, 63);
-      if (k.enter && sel == 10 && connectWifi()) {
+      if (k.enter && sel == 9) prompt("Wi-Fi name", ssid, 32);
+      if (k.enter && sel == 10) prompt("Wi-Fi password", wpass, 63);
+      if (k.enter && sel == 11 && connectWifi()) {
         toast(clockSet() ? "Clock set" : "No time received", clockSet() ? LIME : UI_PINK);
         WiFi.mode(WIFI_OFF);
       }
@@ -1191,6 +1240,7 @@ Out musicOut;                      // static, so its buffers outlive each track
 AudioFileSourceSD* mSrc = nullptr;
 AudioGenerator* mGen = nullptr;
 
+bool songPlaying() { return mActive && !mPaused; }
 String nowPath() {
   xSemaphoreTake(musicLock, portMAX_DELAY);
   String p = mPath;
@@ -1715,7 +1765,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.1"
+#define BREE_VERSION "2.2"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2421,7 +2471,7 @@ void homeHelp() {
                           "j   jump            c      chat",
                           "r   refresh weather",
                           "G0  screenshot",
-                          "hold G0  rotate the screen"});
+                          "hold G0 rotate   G0 wake from sleep"});
 }
 
 void home(int sel) {
@@ -2489,6 +2539,13 @@ void home(int sel) {
 }
 
 void setup() {
+  gpio_deep_sleep_hold_dis();
+  gpio_hold_dis(GPIO_NUM_38);
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
+    rtc_gpio_deinit(GPIO_NUM_0);
+    pinMode(0, INPUT_PULLUP);
+    while (digitalRead(0) == LOW) delay(10);
+  }
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   prefs.begin("advos");
@@ -2502,6 +2559,7 @@ void setup() {
   zone = prefs.getInt("zone", 0);
   h12 = prefs.getBool("h12", false);
   batPct = prefs.getBool("batpct", false);
+  napMin = prefs.getInt("nap", 10);
   ssid = prefs.getString("ssid", "");
   wpass = prefs.getString("wpass", "");
   setenv("TZ", ZONES[zone], 1);
