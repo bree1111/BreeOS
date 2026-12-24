@@ -18,6 +18,7 @@
 #include <esp_sntp.h>
 #include <sys/time.h>
 #include <WebServer.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
@@ -829,29 +830,6 @@ int upFailed = 0;
 bool safePath(const String& p, const char* root) {
   return (p == root || p.startsWith(String(root) + "/")) && p.indexOf("..") < 0;
 }
-bool userFile(const String& p) {
-  for (const char* root : {"/rec", "/notes", "/screenshots", "/music", "/images"})
-    if (p != root && safePath(p, root)) return true;
-  return false;
-}
-String esc(String v) {
-  v.replace("&", "&amp;"); v.replace("<", "&lt;"); v.replace(">", "&gt;");
-  v.replace("\"", "&quot;"); v.replace("'", "&#39;");
-  return v;
-}
-String urlEnc(const String& v) {
-  String out;
-  for (int i = 0; i < (int)v.length(); i++) {
-    uint8_t c = v[i];
-    if (isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.') out += (char)c;
-    else {
-      char b[4];
-      snprintf(b, sizeof(b), "%%%02X", c);
-      out += b;
-    }
-  }
-  return out;
-}
 String cleanName(String n) {
   n = n.substring(n.lastIndexOf('/') + 1);
   n = n.substring(n.lastIndexOf('\\') + 1);
@@ -860,66 +838,563 @@ String cleanName(String n) {
   while (n.startsWith(".")) n.remove(0, 1);
   return n;
 }
-String fileRow(const String& path) {
-  String n = esc(baseName(path));
-  return "<p><a href='/get?f=" + urlEnc(path) + "'>" + n + "</a> "
-         "<form method=post action='/delete?t=" + tok + "&f=" + urlEnc(path) + "' style='display:inline' "
-         "onsubmit=\"return confirm('Delete this file?')\"><button>Delete</button></form></p>";
+// The web app. Everything it shows comes from the /api routes below.
+const char WEB_PAGE[] PROGMEM = R"HTML(<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BreeOS</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#0f0f1f;--card:#1b1b32;--card2:#242442;--line:#33335a;--text:#fff;--dim:#9b9bc0;--pink:#ff5c96;--cyan:#40d4f4;--gold:#ffc83c;--lime:#8ce664;--purple:#aa82ff;--c:var(--purple)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:120px}
+.wrap{max-width:860px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;gap:14px;margin-bottom:16px}
+header svg{flex:none}
+h1{font-size:24px;letter-spacing:.3px}
+.store{margin-left:auto;text-align:right;color:var(--dim);font-size:13px;min-width:150px}
+.bar{height:8px;background:var(--card2);border-radius:9px;overflow:hidden;margin-top:5px}
+.bar i{display:block;height:100%;width:0;background:var(--c);border-radius:9px;transition:width .2s}
+nav{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px}
+button,select,input,textarea{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:12px}
+button{padding:9px 14px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--c)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--c);outline-offset:1px}
+nav button.on,button.main{background:var(--c);border-color:var(--c);color:#12121f;font-weight:700}
+button.danger{color:var(--pink)}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.tools input{flex:1;min-width:140px;padding:9px 12px}
+select{padding:9px}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-bottom:10px;color:var(--dim)}
+.crumbs button{background:none;border:0;padding:3px 6px;color:var(--c)}
+.crumbs label{margin-left:auto;display:flex;gap:6px;align-items:center;cursor:pointer}
+#list{display:flex;flex-direction:column;gap:6px}
+.row{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid transparent;border-radius:14px;padding:8px 10px}
+.row.sel{border-color:var(--c);background:var(--card2)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--c);flex:none}
+.ic{width:44px;height:44px;flex:none;border-radius:10px;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--c);overflow:hidden;cursor:pointer}
+.ic img{width:100%;height:100%;object-fit:cover}
+.name{flex:1;min-width:0;cursor:pointer}
+.name b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name span{font-size:12px;color:var(--dim)}
+.row button{padding:6px 11px;background:none}
+.empty{text-align:center;color:var(--dim);padding:44px 10px;border:2px dashed var(--line);border-radius:18px}
+#drop{position:fixed;inset:10px;border:3px dashed var(--c);border-radius:22px;background:#0f0f1fe6;display:none;align-items:center;justify-content:center;font-size:22px;z-index:30;pointer-events:none}
+.dock{position:fixed;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px;z-index:10;pointer-events:none}
+.panel{width:100%;max-width:828px;background:var(--card2);border:1px solid var(--line);border-radius:16px;padding:10px 12px;pointer-events:auto;box-shadow:0 8px 30px #0008;display:none}
+.panel.on{display:block}
+.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.line .grow{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+audio{width:100%;height:36px;margin-top:8px}
+dialog{margin:auto;width:min(560px,94vw);background:var(--card);color:var(--text);border:1px solid var(--c);border-radius:18px;padding:18px}
+dialog::backdrop{background:#000b}
+dialog h2{font-size:18px;margin-bottom:12px;overflow-wrap:anywhere}
+dialog input[type=text],dialog select,dialog textarea{width:100%;padding:10px 12px;background:var(--bg)}
+dialog textarea{height:45vh;resize:vertical}
+dialog img{display:block;max-width:100%;max-height:65vh;margin:0 auto;border-radius:12px}
+dialog .line{justify-content:flex-end;margin-top:14px}
+.hint{color:var(--dim);font-size:13px;margin-top:6px}
+#toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:var(--gold);color:#12121f;font-weight:600;padding:9px 18px;border-radius:12px;display:none;z-index:40;max-width:92vw}
+#toast.bad{background:var(--pink)}
+@media(max-width:520px){.store{min-width:110px}.row{gap:8px}.row .dl{display:none}h1{font-size:20px}.tools input{flex-basis:100%}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <svg width="46" height="50" viewBox="0 0 46 50" aria-hidden="true">
+      <path d="M22 12V4h3v8z" fill="#8ce664"/><ellipse cx="31" cy="6" rx="8" ry="4" fill="#8ce664"/>
+      <circle cx="23" cy="30" r="19" fill="#96ebaa"/>
+      <circle cx="16" cy="27" r="3" fill="#0f0f1f"/><circle cx="30" cy="27" r="3" fill="#0f0f1f"/>
+      <circle cx="11" cy="34" r="3" fill="#ff5c96"/><circle cx="35" cy="34" r="3" fill="#ff5c96"/>
+      <path d="M19 35q4 5 8 0" stroke="#0f0f1f" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    </svg>
+    <div><h1>BreeOS</h1><div class="hint" style="margin:0">File transfer</div></div>
+    <div class="store"><span id="space"></span><div class="bar"><i id="used"></i></div></div>
+  </header>
+  <nav id="tabs"></nav>
+  <div class="tools">
+    <input id="find" type="search" placeholder="Search this folder" aria-label="Search this folder">
+    <select id="sort" aria-label="Sort by">
+      <option value="name">Name</option><option value="new">Newest</option><option value="big">Largest</option>
+    </select>
+    <button id="newdir">New folder</button>
+    <button id="newnote">New note</button>
+    <button id="add" class="main">Upload</button>
+    <input id="pick" type="file" multiple hidden>
+  </div>
+  <div class="crumbs" id="crumbs"></div>
+  <div id="list"></div>
+</div>
+<div id="drop">Drop to upload</div>
+<div class="dock">
+  <div class="panel" id="queue">
+    <div class="line"><span class="grow" id="qname"></span><span id="qcount"></span><button id="qstop">Cancel</button></div>
+    <div class="bar"><i id="qbar"></i></div>
+  </div>
+  <div class="panel" id="picked">
+    <div class="line"><span class="grow" id="pickn"></span>
+      <button id="bget">Download</button><button id="bmove">Move</button><button id="bdel" class="danger">Delete</button><button id="bnone">Clear</button>
+    </div>
+  </div>
+  <div class="panel" id="player">
+    <div class="line"><span class="grow" id="song"></span><button id="prev">Prev</button><button id="next">Next</button><button id="shut">Close</button></div>
+    <audio id="audio" controls></audio>
+  </div>
+</div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script>
+const TABS=[
+  {p:'/music',n:'Music',c:'#aa82ff',ext:/\.(mp3|wav|flac|aac)$/i,dirs:true,up:true},
+  {p:'/images',n:'Photos',c:'#78e6c8',ext:/\.(jpe?g|png|bmp|gif)$/i,dirs:true,up:true},
+  {p:'/rec',n:'Recordings',c:'#ff5c96'},
+  {p:'/notes',n:'Notes',c:'#ffc83c'},
+  {p:'/screenshots',n:'Screenshots',c:'#40d4f4'}];
+const AUDIO=/\.(mp3|wav|flac|aac)$/i,PIC=/\.(jpe?g|png|bmp|gif)$/i,TXT=/\.txt$/i;
+const $=id=>document.getElementById(id);
+let tab=TABS[0],dir='/music',items=[],token='',sel=new Set(),seq=0;
+
+function el(tag,props,...kids){const e=document.createElement(tag);Object.assign(e,props||{});e.append(...kids);return e}
+function size(b){if(b<1024)return b+' B';const u=['KB','MB','GB','TB'];let i=-1;do{b/=1024;i++}while(b>=1024&&i<3);return b.toFixed(b<10?1:0)+' '+u[i]}
+const full=it=>dir+'/'+it.n;
+const fileUrl=(p,inline)=>'/get?f='+encodeURIComponent(p)+(inline?'&inline=1':'');
+let toastTimer;
+function toast(msg,bad){const t=$('toast');t.textContent=msg;t.className=bad?'bad':'';t.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.style.display='none',3200)}
+const LOST='Lost the connection. Is Transfer still open on the Cardputer?';
+
+// The Cardputer answers one request at a time, so requests wait in line
+let line=Promise.resolve();
+function queued(job){const r=line.then(job);line=r.catch(()=>{});return r}
+function get(url,type){return queued(async()=>{const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error(r.status);return type==='json'?r.json():type==='text'?r.text():r.blob()})}
+function send(path,args){return queued(async()=>{
+  const r=await fetch(path,{method:'POST',body:new URLSearchParams({t:token,...args})});
+  if(!r.ok)throw new Error(await r.text()||r.status)})}
+
+async function load(){
+  const mine=++seq;
+  try{
+    const d=await get('/api/list?d='+encodeURIComponent(dir),'json');
+    if(mine!==seq)return;
+    token=d.t;items=d.items;
+    if(dir===songDir){ // drop songs that were deleted, moved or renamed from the play queue
+      const now=songs[at],gone=songs.slice(0,at+1).filter(n=>!items.some(i=>i.n===n)).length;
+      songs=songs.filter(n=>items.some(i=>i.n===n));at=songs.includes(now)?songs.indexOf(now):at-gone}
+    sel=new Set([...sel].filter(n=>items.some(i=>i.n===n)));
+    $('space').textContent=size(d.free)+' free of '+size(d.total);
+    $('used').style.width=(d.total?100*(d.total-d.free)/d.total:0)+'%';
+    draw();
+  }catch(e){if(mine===seq){toast(LOST,true);$('list').replaceChildren(el('div',{className:'empty'},LOST))}}
+}
+function open(path){dir=path;sel.clear();items=[];$('find').value='';$('list').replaceChildren(el('div',{className:'empty'},'Loading...'));chrome();load()}
+
+function chrome(){
+  document.documentElement.style.setProperty('--c',tab.c);
+  $('tabs').replaceChildren(...TABS.map(t=>el('button',{textContent:t.n,className:t===tab?'on':'',onclick:()=>{tab=t;thumbs.length=0;open(t.p)}})));
+  $('newdir').hidden=!tab.dirs;$('add').hidden=!tab.up;$('newnote').hidden=tab.p!=='/notes';
+}
+function shown(){
+  const q=$('find').value.toLowerCase(),by=$('sort').value;
+  return items.filter(i=>i.n.toLowerCase().includes(q)).sort((a,b)=>(b.d-a.d)||(by==='new'?b.m-a.m:by==='big'?b.s-a.s:0)||a.n.localeCompare(b.n,undefined,{numeric:true}));
+}
+function draw(){
+  const parts=dir.slice(1).split('/'),c=$('crumbs');
+  c.replaceChildren();
+  parts.forEach((p,i)=>{const to='/'+parts.slice(0,i+1).join('/');if(i)c.append('/');
+    c.append(el('button',{textContent:i?p:tab.n,onclick:()=>open(to)}))});
+  const list=shown();
+  const all=el('input',{type:'checkbox',checked:list.length>0&&list.every(i=>sel.has(i.n))});
+  all.onchange=()=>{list.forEach(i=>all.checked?sel.add(i.n):sel.delete(i.n));draw()};
+  if(list.length)c.append(el('label',{},all,'Select all'));
+  $('list').replaceChildren(...list.map(row));
+  if(!list.length)$('list').append(el('div',{className:'empty'},$('find').value?'Nothing matches':tab.up?'Nothing here yet. Drop files anywhere on this page, or press Upload.':'Nothing here yet'));
+  picked();
+}
+function row(it){
+  const box=el('input',{type:'checkbox',checked:sel.has(it.n)});
+  const r=el('div',{className:'row'+(sel.has(it.n)?' sel':'')});
+  box.setAttribute('aria-label','Select '+it.n);
+  box.onchange=()=>{box.checked?sel.add(it.n):sel.delete(it.n);r.classList.toggle('sel',box.checked);picked()};
+  const act=()=>it.d?open(full(it)):AUDIO.test(it.n)?play(it.n):PIC.test(it.n)?view(it):TXT.test(it.n)?note(full(it)):save(full(it));
+  const icon=el('div',{className:'ic',onclick:act},it.d?'\u{1F4C1}':AUDIO.test(it.n)?'\u266B':PIC.test(it.n)?'\u25A3':'\u2261');
+  if(!it.d&&PIC.test(it.n)&&it.s<400000)thumb(icon,full(it));
+  const when=it.m>1700000000?new Date(it.m*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}):'';
+  r.append(box,icon,el('div',{className:'name',onclick:act},el('b',{textContent:it.n}),el('span',{textContent:[it.d?'Folder':size(it.s),when].filter(Boolean).join('  \u00B7  ')})));
+  if(!it.d)r.append(el('button',{className:'dl',textContent:'Download',onclick:()=>save(full(it))}));
+  const more=el('button',{textContent:'\u22EF',onclick:()=>menu(it)});
+  more.setAttribute('aria-label','More for '+it.n);
+  r.append(more);
+  return r;
+}
+// small pictures load one by one, after anything you ask for
+const thumbs=[],cache=new Map();let thumbing=false;
+function thumb(box,path){
+  if(cache.has(path))return box.replaceChildren(el('img',{src:cache.get(path),alt:''}));
+  thumbs.push([box,path]);pump();
+}
+async function pump(){
+  if(thumbing)return;thumbing=true;
+  while(thumbs.length){
+    const[box,path]=thumbs.shift();
+    if(!box.isConnected&&cache.has(path))continue;
+    try{
+      if(!cache.has(path)){await new Promise(r=>setTimeout(r,30));if(!box.isConnected)continue;cache.set(path,URL.createObjectURL(await get(fileUrl(path,true))))}
+      box.replaceChildren(el('img',{src:cache.get(path),alt:''}));
+    }catch(e){}
+  }
+  thumbing=false;
+}
+
+function save(path){const a=el('a',{href:fileUrl(path),download:path.split('/').pop()});document.body.append(a);a.click();a.remove()}
+function picked(){
+  $('picked').classList.toggle('on',sel.size>0);
+  $('pickn').textContent=sel.size+' selected';
+  $('bget').hidden=!items.some(i=>sel.has(i.n)&&!i.d);
+  $('bmove').hidden=!tab.dirs;
+}
+
+// ---------- dialogs ----------
+function dialog(title,body,buttons){
+  const d=$('dlg');
+  if(d.open)d.close();
+  d.replaceChildren(el('h2',{textContent:title}),...body,el('div',{className:'line'},...buttons));
+  d.showModal();
+}
+const shutDialog=()=>$('dlg').close();
+const btn=(text,fn,cls)=>el('button',{textContent:text,onclick:fn,className:cls||''});
+function ask(title,value,ok,done){
+  const input=el('input',{type:'text',value,maxLength:80});
+  const go=()=>{const v=input.value.trim();if(!v)return;shutDialog();done(v)};
+  input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go()}};
+  dialog(title,[input],[btn('Cancel',shutDialog),btn(ok,go,'main')]);
+  input.focus();const dot=value.lastIndexOf('.');input.setSelectionRange(0,dot>0?dot:value.length);
+}
+async function change(job,done){
+  try{await job();if(done)toast(done)}catch(e){toast(e.message==='Failed to fetch'?LOST:'Couldn\u2019t do that: '+e.message,true)}
+  cache.clear();load();
+}
+function menu(it){
+  const b=[btn('Close',shutDialog),btn('Delete',()=>remove([it]),'danger')];
+  if(tab.dirs)b.push(btn('Move',()=>moveTo([it])));
+  b.push(btn('Rename',()=>ask('Rename',it.n,'Rename',name=>{
+    const dot=it.n.lastIndexOf('.');
+    if(!it.d&&dot>0&&!name.toLowerCase().endsWith(it.n.slice(dot).toLowerCase()))name+=it.n.slice(dot);
+    change(()=>send('/api/move',{p:full(it),to:dir+'/'+name}),'Renamed')})));
+  if(!it.d)b.push(btn('Download',()=>{shutDialog();save(full(it))},'main'));
+  dialog(it.n,[],b);
+}
+function remove(list){
+  const folders=list.some(i=>i.d);
+  dialog(list.length===1?'Delete '+list[0].n+'?':'Delete '+list.length+' items?',
+    [el('div',{className:'hint',textContent:(folders?'Folders are deleted with everything inside. ':'')+'This can\u2019t be undone.'})],
+    [btn('Cancel',shutDialog),btn('Delete',()=>{shutDialog();const at=dir;
+      change(async()=>{for(const i of list){await send('/api/delete',{p:at+'/'+i.n});sel.delete(i.n)}},'Deleted')},'main')]);
+}
+async function moveTo(list){
+  let dirs;
+  try{dirs=(await get('/api/dirs?d='+encodeURIComponent(tab.p),'json'))}catch(e){return toast(LOST,true)}
+  const at=dir,options=[tab.p,...dirs].filter(p=>p!==at&&!list.some(i=>i.d&&(p===at+'/'+i.n||p.startsWith(at+'/'+i.n+'/'))));
+  if(!options.length)return toast('Make a folder first',true);
+  const pick=el('select',{},...options.map(p=>el('option',{value:p,textContent:tab.n+p.slice(tab.p.length)})));
+  dialog('Move to',[pick],[btn('Cancel',shutDialog),btn('Move',()=>{shutDialog();
+    change(async()=>{for(const i of list){await send('/api/move',{p:at+'/'+i.n,to:pick.value+'/'+i.n});sel.delete(i.n)}},'Moved')},'main')]);
+}
+async function view(it){
+  const pics=shown().filter(i=>!i.d&&PIC.test(i.n));
+  const at=pics.findIndex(i=>i.n===it.n),path=full(it);
+  const box=el('div',{className:'hint',textContent:'Loading...'});
+  const step=d=>view(pics[(at+d+pics.length)%pics.length]);
+  dialog(it.n,[box],[btn('Prev',()=>step(-1)),btn('Next',()=>step(1)),btn('Download',()=>save(path)),btn('Close',shutDialog,'main')]);
+  try{
+    if(!cache.has(path))cache.set(path,URL.createObjectURL(await get(fileUrl(path,true))));
+    box.replaceWith(el('img',{src:cache.get(path),alt:it.n}));
+  }catch(e){box.textContent=LOST}
+}
+async function note(path){
+  let text='';
+  if(path){try{text=await get(fileUrl(path,true),'text')}catch(e){return toast(LOST,true)}}
+  const d=new Date(),two=n=>String(n).padStart(2,'0');
+  const name=el('input',{type:'text',maxLength:60,value:'note_'+String(d.getFullYear()).slice(2)+two(d.getMonth()+1)+two(d.getDate())+'_'+two(d.getHours())+two(d.getMinutes())+two(d.getSeconds())});
+  name.setAttribute('aria-label','Note name');
+  const area=el('textarea',{value:text});
+  area.setAttribute('aria-label','Note text');
+  const count=el('div',{className:'hint'});
+  const ok=btn('Save',async()=>{
+    const p=path||'/notes/'+name.value.trim().replace(/\.txt$/i,'')+'.txt';
+    ok.disabled=true;
+    try{await send('/api/save',{p,text:area.value,new:path?'':'1'});shutDialog();toast('Note saved');load()}
+    catch(e){ok.disabled=false;toast('Couldn\u2019t save: '+e.message,true)}
+  },'main');
+  area.oninput=()=>{const n=new TextEncoder().encode(area.value).length;count.textContent=n+' / 8000';ok.disabled=n>8000};
+  dialog(path?path.split('/').pop():'New note',path?[area,count]:[name,area,count],[btn('Cancel',()=>{if(area.value.replace(/\r/g,'')===text.replace(/\r/g,'')||confirm('Discard your changes?'))shutDialog()}),ok]);
+  area.oninput();area.focus();
+}
+$('dlg').addEventListener('cancel',e=>{if($('dlg').querySelector('textarea'))e.preventDefault()});
+
+// ---------- player ----------
+let songs=[],songDir='',at=0,songUrl='',songSeq=0;
+function play(name){songDir=dir;songs=shown().filter(i=>!i.d&&AUDIO.test(i.n)).map(i=>i.n);start(songs.indexOf(name))}
+async function start(i){
+  if(!songs.length)return;
+  at=(i+songs.length)%songs.length;
+  const mine=++songSeq,a=$('audio');
+  a.pause();$('player').classList.add('on');$('song').textContent='Loading '+songs[at]+'...';
+  try{
+    // the whole file is fetched first, so the Cardputer is free again and seeking works
+    const blob=await get(fileUrl(songDir+'/'+songs[at],true));
+    if(mine!==songSeq)return;
+    URL.revokeObjectURL(songUrl);songUrl=URL.createObjectURL(blob);
+    a.src=songUrl;$('song').textContent=songs[at];a.play().catch(()=>{});
+  }catch(e){if(mine===songSeq)$('song').textContent=LOST}
+}
+$('prev').onclick=()=>start(at-1);
+$('next').onclick=()=>start(at+1);
+$('audio').onended=()=>{if(at+1<songs.length)start(at+1)};
+$('shut').onclick=()=>{songSeq++;$('audio').pause();$('audio').removeAttribute('src');$('player').classList.remove('on')};
+
+// ---------- upload ----------
+let waiting=[],xhr=null,total=0,done=0,failed=[];
+function upload(files){
+  if(!tab.up)return toast('Uploads go in Music or Photos',true);
+  const good=[...files].filter(f=>tab.ext.test(f.name)&&!f.name.startsWith('.'));
+  if(good.length<files.length)toast((files.length-good.length)+' skipped: '+tab.n+' can\u2019t use that type',true);
+  if(!good.length)return;
+  waiting.push(...good.map(f=>({f,to:dir})));total+=good.length;
+  if(total===good.length)nextUp();else qtext();
+}
+function qtext(){$('qcount').textContent=(done+1)+' of '+total}
+function nextUp(){
+  const job=waiting.shift();
+  if(!job){
+    $('queue').classList.remove('on');
+    if(failed.length)toast('Not saved: '+failed.join(', '),true);else if(done)toast('Uploaded '+done+(done===1?' file':' files'));
+    total=done=0;failed=[];load();return;
+  }
+  $('queue').classList.add('on');$('qname').textContent=job.f.name;qtext();$('qbar').style.width='0';
+  queued(()=>new Promise(res=>{
+    const body=new FormData();body.append('f',job.f,job.f.name);
+    xhr=new XMLHttpRequest();
+    xhr.open('POST','/upload?t='+token+'&d='+encodeURIComponent(job.to));
+    xhr.upload.onprogress=e=>{if(e.lengthComputable)$('qbar').style.width=(100*e.loaded/e.total)+'%'};
+    xhr.onloadend=()=>{if(xhr.status===200)done++;else{failed.push(job.f.name+(xhr.status===409?' (already there or card full)':''));}xhr=null;res()};
+    xhr.send(body);
+  })).then(nextUp);
+}
+$('qstop').onclick=()=>{waiting=[];if(xhr)xhr.abort()};
+window.onbeforeunload=e=>{if(xhr){e.preventDefault();e.returnValue=''}};
+
+$('add').onclick=()=>$('pick').click();
+$('pick').onchange=e=>{upload(e.target.files);e.target.value=''};
+let depth=0;
+const hasFiles=e=>e.dataTransfer&&[...e.dataTransfer.types].includes('Files');
+addEventListener('dragenter',e=>{if(hasFiles(e)&&tab.up){depth++;$('drop').style.display='flex'}});
+addEventListener('dragleave',e=>{if(hasFiles(e)&&tab.up&&--depth<=0){depth=0;$('drop').style.display='none'}});
+addEventListener('dragover',e=>{if(hasFiles(e))e.preventDefault()});
+addEventListener('drop',e=>{if(!hasFiles(e))return;e.preventDefault();depth=0;$('drop').style.display='none';upload(e.dataTransfer.files)});
+
+$('find').oninput=draw;
+$('sort').onchange=draw;
+// keep the last rows clear of the panels at the bottom
+new ResizeObserver(()=>document.body.style.paddingBottom=(document.querySelector('.dock').offsetHeight+30)+'px').observe(document.querySelector('.dock'));
+$('newdir').onclick=()=>ask('New folder','','Create',n=>{const d=dir;change(()=>send('/api/mkdir',{d,n}),'Folder created')});
+$('newnote').onclick=()=>note('');
+$('bnone').onclick=()=>{sel.clear();draw()};
+$('bdel').onclick=()=>remove(items.filter(i=>sel.has(i.n)));
+$('bmove').onclick=()=>moveTo(items.filter(i=>sel.has(i.n)));
+$('bget').onclick=async()=>{for(const i of items.filter(i=>sel.has(i.n)&&!i.d)){save(full(i));await new Promise(r=>setTimeout(r,900))}};
+open(dir);
+</script>
+</body>
+</html>
+)HTML";
+
+// defined further down
+bool removeTree(const String& p, int depth = 0);
+void readCard();
+extern uint64_t cardTotal, cardFree;
+extern bool cardStale;
+
+const char* const ROOTS[] = {"/rec", "/notes", "/screenshots", "/music", "/images"};
+// a tidy path inside one of the five folders: no "..", hidden names or odd slashes
+bool webPath(const String& p, bool rootToo) {
+  if (p.indexOf("//") >= 0 || p.indexOf("/.") >= 0 || p.indexOf('\\') >= 0 || p.endsWith("/")) return false;
+  for (const char* root : ROOTS)
+    if (safePath(p, root)) return rootToo || p != root;
+  return false;
+}
+String rootOf(const String& p) {
+  int i = p.indexOf('/', 1);
+  return i < 0 ? p : p.substring(0, i);
+}
+String parentOf(const String& p) { return p.substring(0, p.lastIndexOf('/')); }
+// which files may be put where
+bool typeFits(const String& path) {
+  String root = rootOf(path), l = lower(path);
+  if (root == "/music") return isAudio(l);
+  if (root == "/images" || root == "/screenshots") return isImage(l);
+  if (root == "/rec") return l.endsWith(".mp3");
+  return l.endsWith(".txt");
+}
+bool isFolder(const String& p) {
+  File f = SD.open(p);
+  bool d = f && f.isDirectory();
+  f.close();
+  return d;
+}
+String jsonText(const String& v) {
+  String out = "\"";
+  for (int i = 0; i < (int)v.length(); i++) {
+    uint8_t c = v[i];
+    if (c == '"' || c == '\\') out += '\\';
+    if (c < 32) out += ' ';
+    else out += (char)c;
+  }
+  return out + "\"";
 }
 void page() {
   if (!allowed()) return;
-  String d = server.arg("d");
-  bool pics = safePath(d, "/images");
-  if (!pics && !safePath(d, "/music")) d = "/music";
-  String q = "?t=" + tok + "&d=" + urlEnc(d);
-  String h = "<meta charset=utf-8><meta name=viewport content='width=device-width'>"
-             "<style>body{font-family:sans-serif;background:#0e0e1c;color:#fff}a{color:#3cd2f0}</style><h1>BreeOS</h1>";
-  if (server.hasArg("e")) h += "<p style='color:#ff508c'>Something wasn't saved. It may already exist, be the wrong file type, or the card may be full.</p>";
-  h += "<p><a href='/?d=/music'>Music</a> | <a href='/?d=/images'>Images</a></p>";
-  h += "<h3>" + esc(d) + "</h3>";
-  if (d != "/music" && d != "/images") h += "<p><a href='/?d=" + urlEnc(d.substring(0, d.lastIndexOf('/'))) + "'>Back</a></p>";
-  h += "<form method=post enctype='multipart/form-data' action='/upload" + q + "'>"
-       "<input type=file name=f multiple accept='" + String(pics ? ".jpg,.jpeg,.png,.bmp,.gif" : ".mp3,.wav,.flac,.aac") +
-       "'> <button>Upload</button></form>"
-       "<form method=post action='/mkdir" + q + "'><input name=n placeholder='New folder'> <button>Create</button></form>";
-  std::vector<String> dirs, files;
-  listDir(d, dirs, files);
-  for (auto& x : dirs) h += "<p><a href='/?d=" + urlEnc(x) + "'>[" + esc(baseName(x)) + "]</a></p>";
-  for (auto& x : files) h += fileRow(x);
-  for (const char* dir : {"/rec", "/notes", "/screenshots"}) {
-    h += String("<h3>") + dir + "</h3>";
-    for (auto& it : scan(dir, false)) h += fileRow(it.path);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send_P(200, "text/html; charset=utf-8", WEB_PAGE);
+}
+void apiList() {
+  if (!allowed()) return;
+  String dir = server.arg("d");
+  if (!webPath(dir, true)) return server.send(403);
+  readCard();   // only measures again after a change
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);   // sent in pieces, to save memory
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", "");
+  String out = "{\"t\":" + jsonText(tok) + ",\"total\":" + String((unsigned long long)cardTotal) +
+               ",\"free\":" + String((unsigned long long)cardFree) + ",\"items\":[";
+  File d = SD.open(dir);
+  bool first = true;
+  if (d) for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    String n = f.name();
+    n = n.substring(n.lastIndexOf('/') + 1);
+    if (!n.startsWith(".") && !n.endsWith(".part")) {
+      out += String(first ? "" : ",") + "{\"n\":" + jsonText(n) + ",\"d\":" + (f.isDirectory() ? "true" : "false") +
+             ",\"s\":" + String((unsigned long)f.size()) + ",\"m\":" + String((unsigned long)f.getLastWrite()) + "}";
+      first = false;
+      if (out.length() > 1400) { server.sendContent(out); out = ""; }
+    }
+    f.close();
   }
-  server.send(200, "text/html", h);
+  server.sendContent(out + "]}");
+  server.sendContent("");
+}
+void folderList(const String& dir, String& out, int depth, int& count) {
+  std::vector<String> dirs, files;
+  listDir(dir, dirs, files);
+  for (auto& x : dirs) {
+    if (count >= 200) return;
+    out += String(count++ ? "," : "") + jsonText(x);
+    if (depth < 4) folderList(x, out, depth + 1, count);
+  }
+}
+void apiDirs() {
+  if (!allowed()) return;
+  String dir = server.arg("d");
+  if (!webPath(dir, true)) return server.send(403);
+  String out = "[";
+  int count = 0;
+  folderList(dir, out, 0, count);
+  server.send(200, "application/json", out + "]");
 }
 void download() {
   if (!allowed()) return;
   String path = server.arg("f");
-  if (!userFile(path)) return server.send(403);
+  if (!webPath(path, false)) return server.send(403);
   File f = SD.open(path);
-  if (!f) return server.send(404);
-  server.sendHeader("Content-Disposition", "attachment; filename=\"" + baseName(path) + "\"");
-  server.streamFile(f, "application/octet-stream");
+  if (!f || f.isDirectory()) return server.send(404);
+  // only sound, pictures and plain text are ever shown in the browser
+  String l = lower(path), type = "application/octet-stream";
+  if (server.hasArg("inline")) {
+    if (l.endsWith(".mp3")) type = "audio/mpeg";
+    else if (l.endsWith(".wav")) type = "audio/wav";
+    else if (l.endsWith(".flac")) type = "audio/flac";
+    else if (l.endsWith(".aac")) type = "audio/aac";
+    else if (l.endsWith(".jpg") || l.endsWith(".jpeg")) type = "image/jpeg";
+    else if (l.endsWith(".png")) type = "image/png";
+    else if (l.endsWith(".gif")) type = "image/gif";
+    else if (l.endsWith(".bmp")) type = "image/bmp";
+    else if (l.endsWith(".txt")) type = "text/plain; charset=utf-8";
+  } else server.sendHeader("Content-Disposition", "attachment; filename=\"" + baseName(path) + "\"");
+  server.sendHeader("X-Content-Type-Options", "nosniff");
+  server.streamFile(f, type);
   f.close();
 }
-void goBack(const String& d, bool failed) {
-  server.sendHeader("Location", "/?d=" + urlEnc(d) + (failed ? "&e=1" : ""));
-  server.send(303);
+// every change needs the password and the page's own token
+bool mayChange() {
+  if (!allowed()) return false;
+  if (server.arg("t") != tok) { server.send(403, "text/plain", "reload the page"); return false; }
+  return true;
+}
+void reply(bool ok, const char* why) {
+  cardStale = true;
+  if (ok) server.send(200, "text/plain", "ok");
+  else server.send(409, "text/plain", why);
+}
+void apiDelete() {
+  if (!mayChange()) return;
+  String p = server.arg("p");
+  if (!webPath(p, false)) return server.send(403);
+  reply(removeTree(p, 0), "couldn't delete it");
+}
+void apiMove() {             // rename and move
+  if (!mayChange()) return;
+  String from = server.arg("p"), to = server.arg("to");
+  String name = baseName(to);
+  if (!webPath(from, false) || !webPath(to, false) || rootOf(from) != rootOf(to)) return server.send(403);
+  if (name != cleanName(name)) return reply(false, "that name has characters the card can't use");
+  if (!SD.exists(from) || !isFolder(parentOf(to))) return reply(false, "it isn't there any more");
+  if (!isFolder(from) && !typeFits(to)) return reply(false, "that file type doesn't belong there");
+  if (to.startsWith(from + "/")) return reply(false, "a folder can't go inside itself");
+  // FAT ignores capitals, so a change of capitals only is not a clash
+  if (SD.exists(to) && !to.equalsIgnoreCase(from)) return reply(false, "that name is taken");
+  reply(SD.rename(from, to), "the card refused");
+}
+void makeFolder() {
+  if (!mayChange()) return;
+  String d = server.arg("d"), n = cleanName(server.arg("n"));
+  if (!webPath(d, true) || (rootOf(d) != "/music" && rootOf(d) != "/images")) return server.send(403);
+  if (!n.length() || SD.exists(d + "/" + n)) return reply(false, "that name is taken or empty");
+  reply(SD.mkdir(d + "/" + n), "the card refused");
+}
+void apiSave() {             // write a note
+  if (!mayChange()) return;
+  String p = server.arg("p"), body = server.arg("text");
+  if (!webPath(p, false) || rootOf(p) != "/notes" || !typeFits(p)) return server.send(403);
+  if (baseName(p) != cleanName(baseName(p))) return reply(false, "that name has characters the card can't use");
+  body.replace("\r\n", "\n");
+  if (body.length() > 8000) return reply(false, "notes can be up to 8000 characters");
+  if (server.arg("new") == "1" && SD.exists(p)) return reply(false, "that name is taken");
+  // write beside it first, so a full card can't destroy the old note
+  File f = SD.open(p + ".part", FILE_WRITE);
+  bool ok = f && f.print(body) == body.length();
+  f.close();
+  if (ok) {
+    SD.remove(p);
+    ok = SD.rename(p + ".part", p);
+  } else SD.remove(p + ".part");
+  reply(ok, "the card may be full");
 }
 void uploadStatus(const String& msg) {
   auto& s = M5Cardputer.Display;
-  s.fillRect(8, 107, 224, 10, BG);
+  s.fillRect(8, 105, 133, 10, BG);
   s.setTextSize(1);
   s.setTextColor(CYAN_);
-  s.setCursor(12, 108);
-  s.print(msg.substring(0, 36));
+  s.setCursor(10, 106);
+  s.print(msg.substring(0, 21));
 }
 void uploadData() {          // called repeatedly while a file arrives
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
     upOk = false;
     String d = server.arg("d"), n = cleanName(up.filename);
-    if (server.authenticate("bree", pin.c_str()) && server.arg("t") == tok && ((safePath(d, "/music") && isAudio(n)) || (safePath(d, "/images") && isImage(n)))) {
+    if (server.authenticate("bree", pin.c_str()) && server.arg("t") == tok && webPath(d, true) &&
+        ((rootOf(d) == "/music" && isAudio(n)) || (rootOf(d) == "/images" && isImage(n))) && isFolder(d)) {
       upPath = d + "/" + n;
       if (!SD.exists(upPath)) {   // never overwrite
         upFile = SD.open(upPath + ".part", FILE_WRITE);
@@ -948,22 +1423,8 @@ void uploadData() {          // called repeatedly while a file arrives
 }
 void uploadDone() {
   if (!allowed()) return;
-  goBack(server.arg("d"), upFailed > 0);
+  reply(upFailed == 0, "not saved");
   upFailed = 0;
-}
-void deleteFile() {
-  if (!allowed()) return;
-  String path = server.arg("f");
-  if (server.arg("t") != tok || !userFile(path)) return server.send(403);
-  bool ok = SD.remove(path);
-  goBack(path.startsWith("/music/") || path.startsWith("/images/") ? path.substring(0, path.lastIndexOf('/')) : String("/music"), !ok);
-}
-void makeFolder() {
-  if (!allowed()) return;
-  String d = server.arg("d"), n = cleanName(server.arg("n"));
-  if (server.arg("t") != tok || (!safePath(d, "/music") && !safePath(d, "/images"))) return server.send(403);
-  bool ok = n.length() && SD.mkdir(d + "/" + n);
-  goBack(d, !ok);
 }
 void transfer() {
   Busy working;
@@ -974,13 +1435,20 @@ void transfer() {
   tok = String(esp_random(), HEX);
   upFailed = 0;
   WiFi.setSleep(false);   // faster transfers
+  cardStale = true;
   server.begin();
+  bool named = MDNS.begin("breeos");
+  if (named) MDNS.addService("http", "tcp", 80);
+  String url = "http://" + WiFi.localIP().toString();
   frame("", LIME, "` stop");
-  text("On the same Wi-Fi, open:", 12, 32, DIM);
-  text("http://" + WiFi.localIP().toString(), 12, 46, WHITE);
-  text("User:  bree", 12, 70, WHITE);
-  text("Code:", 12, 90, DIM);
-  text(pin, 60, 86, UI_GOLD, 2);
+  cv.fillRoundRect(143, 27, 90, 90, 6, WHITE);
+  cv.qrcode(url.c_str(), 147, 31, 82, 3);
+  text("Scan, or open:", 10, 29, DIM);
+  text(url.substring(7), 10, 41, WHITE);
+  if (named) text("or breeos.local", 10, 53, DIM);
+  text("User:  bree", 10, 69, WHITE);
+  text("Code:", 10, 85, DIM);
+  text(pin, 46, 82, UI_GOLD, 2);
   show();
   bool quit = false;
   while (!quit) {
@@ -989,6 +1457,7 @@ void transfer() {
     delay(5);
   }
   server.stop();
+  MDNS.end();
   WiFi.mode(WIFI_OFF);
 }
 
@@ -1783,7 +2252,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.2.2"
+#define BREE_VERSION "2.3"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2106,7 +2575,7 @@ void fileInfo(const String& p) {
   if (when > 1700000000) lines.push_back("Changed " + stamp(h12 ? "%b %d %Y %I:%M %p" : "%b %d %Y %H:%M", when));
   showLines("", lines);
 }
-bool removeTree(const String& p, int depth = 0) {
+bool removeTree(const String& p, int depth) {
   if (!isDir(p)) return SD.remove(p);
   if (depth > 8) return false;
   File d = SD.open(p);
@@ -2585,9 +3054,13 @@ void setup() {
   cv.setTextWrap(false);
   server.on("/", page);
   server.on("/get", download);
+  server.on("/api/list", apiList);
+  server.on("/api/dirs", apiDirs);
+  server.on("/api/delete", HTTP_POST, apiDelete);
+  server.on("/api/move", HTTP_POST, apiMove);
+  server.on("/api/save", HTTP_POST, apiSave);
+  server.on("/api/mkdir", HTTP_POST, makeFolder);
   server.on("/upload", HTTP_POST, uploadDone, uploadData);
-  server.on("/delete", HTTP_POST, deleteFile);
-  server.on("/mkdir", HTTP_POST, makeFolder);
   shuffled = prefs.getBool("shuf", false);
   musicQ = xQueueCreate(8, 1);
   musicLock = xSemaphoreCreateMutex();
