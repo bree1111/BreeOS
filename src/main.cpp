@@ -1848,7 +1848,7 @@ void drawRecord(const String& path, float progress, bool paused, float angle, in
   show();
 }
 // The decoder runs in its own task, so music continues on other screens.
-enum { M_START = 1, M_STOP, M_NEXT, M_PREV, M_FWD, M_BACK, M_SHUF };
+enum { M_START = 1, M_STOP, M_NEXT, M_PREV, M_FWD, M_BACK, M_SHUF, M_SWITCH };
 QueueHandle_t musicQ;
 SemaphoreHandle_t musicLock;
 std::vector<String> mList;
@@ -1936,6 +1936,8 @@ void musicTask(void*) {
     if (xQueueReceive(musicQ, &cmd, mActive ? 0 : portMAX_DELAY)) {
       if (cmd == M_START) { mActive = openTrack(); mAck = true; }
       else if (cmd == M_STOP) { closeTrack(true); mActive = false; mAck = true; }
+      // swap straight to a new queue without touching the codec power -- same hot-swap NEXT/PREV already do, no click
+      else if (cmd == M_SWITCH) { closeTrack(true); mActive = openTrack(); mAck = true; }
       else if (mActive && (cmd == M_NEXT || cmd == M_PREV)) {
         closeTrack(true);
         mPos = cmd == M_NEXT ? mPos + 1 : max(0, mPos - 1);
@@ -1980,8 +1982,18 @@ void musicStop() {
   if (mWasActive) audioOff();   // skip the teardown (and its click) if the chip was already off
 }
 void musicPlay(const std::vector<String>& list, int first) {
-  musicStop();
   weatherPausedMusic = false;    // a real new play cancels any weather-pause bookkeeping
+  if (mActive) {   // already playing -- hot-swap to the new queue, same as skipping a track, so the
+                    // codec never powers down and back up (that power-cycle is what clicks)
+    mList = list;   // safe: the task is between decode steps, not touching these
+    mOrder = makeOrder(list.size(), first, mPos);
+    mPaused = false;
+    mAck = false;
+    musicSend(M_SWITCH);
+    while (!mAck) delay(5);
+    return;
+  }
+  musicStop();
   mList = list;                  // safe: the task is idle
   mOrder = makeOrder(list.size(), first, mPos);
   mPaused = false;
@@ -2446,7 +2458,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.21"
+#define BREE_VERSION "2.4.24"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3314,10 +3326,13 @@ void homeList(int sel) {
     int id = order[i];
     bool on = i == at;
     uint16_t c = cols[id];
-    if (on) cv.fillRoundRect(8, y, 212, 22, 6, c);
-    rowIcon(id, 22, y + 11, on ? BG : c);
-    text(names[id], 38, y + 7, on ? BG : WHITE);
-    text(String(keyOf[id]), 206, y + 7, on ? BG : DIM);
+    if (on) {
+      cv.fillRoundRect(8, y, 212, 22, 6, CARD);     // a raised card, not a solid color block
+      cv.drawRoundRect(8, y, 212, 22, 6, c);         // thin accent outline
+    }
+    rowIcon(id, 22, y + 11, c);
+    text(names[id], 38, y + 7, on ? c : WHITE);
+    text(String(keyOf[id]), 206, y + 7, on ? c : DIM);
   }
   int railX = 226, railY = 24, railH = rows * rowH - 2;
   cv.drawRect(railX, railY, 3, railH, DIM);
