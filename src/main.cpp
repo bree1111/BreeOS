@@ -461,34 +461,17 @@ String nextName(const char* dir, const char* prefix, const char* ext) {
 // ---------- record ----------
 constexpr int RATE = 32000, FRAME = 1152;
 int16_t pcm[4][FRAME];
-shine_config_t recorderConfig() {
+void record() {
+  Busy working;
+  if (batCrit) return toast("Battery too low to record", UI_PINK);
+  String path = nextName("/rec", "memo", "mp3");
+  if (!path.length()) return toast("Memo folder is full", UI_PINK);
   shine_config_t c;
   shine_set_config_mpeg_defaults(&c.mpeg);
   c.wave.channels = PCM_MONO;
   c.wave.samplerate = RATE;
   c.mpeg.mode = MONO;
   c.mpeg.bitr = 64;
-  return c;
-}
-// The encoder needs ~90KB in one contiguous block, which this chip (no PSRAM) can run
-// short of after enough heap churn from normal use, even with plenty of total free heap.
-// So one is grabbed once at boot, while the heap is at its cleanest, and just held idle --
-// not used for anything -- until an actual recording starts, at which point it's freed and
-// immediately re-requested for the real encoder (so the real one starts with clean state,
-// not stale state left over from a previous recording), then re-reserved once that's done.
-shine_t shineReserve = nullptr;
-void reserveShineMem() {
-  if (shineReserve) return;
-  shine_config_t c = recorderConfig();
-  shineReserve = shine_initialise(&c);
-}
-
-void record() {
-  Busy working;
-  if (batCrit) return toast("Battery too low to record", UI_PINK);
-  String path = nextName("/rec", "memo", "mp3");
-  if (!path.length()) return toast("Memo folder is full", UI_PINK);
-  shine_config_t c = recorderConfig();
   // The encoder needs about 90 KB in one piece, so free what we can first
   musicStop();
   wifiOff();
@@ -502,7 +485,6 @@ void record() {
       cv.createSprite(240, 135);
     }
   } small;
-  if (shineReserve) { shine_close(shineReserve); shineReserve = nullptr; }   // hand the reserved block to this recording
   shine_t enc = shine_initialise(&c);
   if (!enc) {            // still too tight: record with a half-size screen buffer
     cv.deleteSprite();
@@ -511,16 +493,13 @@ void record() {
     cv.createSprite(240, 135);
     small.on = true;
   }
-  if (!enc) {
-    reserveShineMem();   // try to get the standing reservation back for next time anyway
-    return toast("Out of memory\nFree " + String(ESP.getFreeHeap() / 1024) + "KB  Blk " +
-                 String(ESP.getMaxAllocHeap() / 1024) + "KB", UI_PINK);
-  }
+  if (!enc) return toast("Out of memory\nFree " + String(ESP.getFreeHeap() / 1024) + "KB  Blk " +
+                         String(ESP.getMaxAllocHeap() / 1024) + "KB", UI_PINK);
   File f = SD.open(path, FILE_WRITE);
-  if (!f) { shine_close(enc); reserveShineMem(); return toast("Can't write to SD", UI_PINK); }
+  if (!f) { shine_close(enc); return toast("Can't write to SD", UI_PINK); }
 
   if (!M5Cardputer.Mic.begin()) {
-    f.close(); shine_close(enc); reserveShineMem(); audioOff();
+    f.close(); shine_close(enc); audioOff();
     return toast("Mic failed to start", UI_PINK);
   }
   uint32_t start = millis(), drawn = 0, count = 0;
@@ -569,7 +548,6 @@ void record() {
   unsigned char* d = shine_flush(enc, &n);
   if (n > 0) f.write(d, n);
   shine_close(enc);
-  reserveShineMem();   // restore the standing reservation for next time
   f.close();
   audioOff();
   toast(bad ? "SD write failed" : batCrit ? "Low battery: memo saved" : "Memo saved", bad ? UI_PINK : LIME);
@@ -2492,7 +2470,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.28"
+#define BREE_VERSION "2.4.29"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3381,7 +3359,6 @@ void setup() {
   gpio_hold_dis(GPIO_NUM_38);
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
-  reserveShineMem();   // grab the recorder's big contiguous block now, while the heap is at its cleanest
   prefs.begin("advos");
   rot = prefs.getInt("rot2", (prefs.getInt("rot", 1) + 3) % 4);
   volume = prefs.getInt("vol", 150);
