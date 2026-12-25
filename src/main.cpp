@@ -365,7 +365,14 @@ void show() { cv.pushSprite(0, 0); }
 void toast(const String& msg, uint16_t color = UI_GOLD) {
   cv.fillRoundRect(14, 48, 212, 38, 8, CARD);
   cv.drawRoundRect(14, 48, 212, 38, 8, color);
-  text(msg, max(18, 120 - (int)msg.length() * 3), 63, WHITE);
+  int nl = msg.indexOf('\n');
+  if (nl < 0) {
+    text(msg, max(18, 120 - (int)msg.length() * 3), 63, WHITE);
+  } else {
+    String l1 = msg.substring(0, nl), l2 = msg.substring(nl + 1);
+    text(l1, max(18, 120 - (int)l1.length() * 3), 56, WHITE);
+    text(l2, max(18, 120 - (int)l2.length() * 3), 68, WHITE);
+  }
   show();
   delay(1100);
 }
@@ -511,6 +518,8 @@ void record() {
     for (auto& k : readKeys(false)) {
       if (k.enter || k.esc) stop = true;
       if (k.c == ' ') paused = !paused;
+      int d = k.right - k.left;
+      if (d) { gain = constrain(gain + d, 1, 8); prefs.putInt("gain", gain); }
     }
     if (batCrit) stop = true;   // save while there is still power
     if (millis() - drawn > 100) {
@@ -521,9 +530,10 @@ void record() {
       uint32_t s = (uint64_t)frames * FRAME / RATE;
       char t[8];
       snprintf(t, sizeof(t), "%02lu:%02lu", s / 60, s % 60);
-      frame(paused ? "Paused" : "", UI_PINK, "Space pause     Enter save");
+      frame(paused ? "Paused" : "", UI_PINK, ", / mic   Space pause   Enter save");
       if ((millis() / 500) % 2) cv.fillCircle(52, 45, 6, UI_PINK);
       text(t, 75, 35, WHITE, 3);
+      text("Mic " + String(gain) + "x", 185, 35, UI_GOLD);
       for (int i = 0; i < 36; i++) {
         int a = wave[(h + i) % 36];
         cv.fillRoundRect(13 + i * 6, 90 - a / 2 - 1, 4, a + 2, 2, i % 2 ? UI_PINK : UI_GOLD);
@@ -665,6 +675,34 @@ void edit(const String& path) {
   int cur = s.length();
   bool dirty = false, unsaved = false, redraw = true;
   uint32_t saved = millis(), drawn = 0;
+  // start index (in s) of each wrapped display line, for up/down cursor movement;
+  // mirrors the wrapping rule used below when the lines are drawn
+  auto wrapStarts = [&]() {
+    std::vector<int> starts = {0};
+    int lineStart = 0, lineLen = 0, lastSpace = -1;
+    for (int i = 0; i < (int)s.length(); i++) {
+      if (s[i] == '\n') {
+        starts.push_back(i + 1);
+        lineStart = i + 1; lineLen = 0; lastSpace = -1;
+        continue;
+      }
+      if (lineLen >= 36) {
+        if (lastSpace > lineStart) {
+          int restStart = lastSpace + 1;
+          starts.push_back(restStart);
+          lineLen = i - restStart;
+          lineStart = restStart;
+        } else {
+          starts.push_back(i);
+          lineStart = i; lineLen = 0;
+        }
+        lastSpace = -1;
+      }
+      if (s[i] == ' ') lastSpace = i;
+      lineLen++;
+    }
+    return starts;
+  };
   auto save = [&]() {
     File o = SD.open(path, FILE_WRITE);
     if (!o) return false;
@@ -696,6 +734,15 @@ void edit(const String& path) {
       if (k.del && cur > 0) { s.remove(--cur, 1); dirty = unsaved = true; }
       if (k.left && cur > 0) cur--;
       if (k.right && cur < (int)s.length()) cur++;
+      if (k.up || k.down) {
+        std::vector<int> starts = wrapStarts();
+        int line = 0;
+        for (int j = 0; j < (int)starts.size(); j++) { if (starts[j] <= cur) line = j; else break; }
+        int col = cur - starts[line];
+        int newLine = constrain(line + (k.down ? 1 : -1), 0, (int)starts.size() - 1);
+        int lineEnd = newLine + 1 < (int)starts.size() ? starts[newLine + 1] : (int)s.length();
+        cur = min(starts[newLine] + col, lineEnd);
+      }
     }
     if (redraw) {
       redraw = false;
@@ -716,7 +763,7 @@ void edit(const String& path) {
       int at = 0;
       for (int i = 0; i < (int)lines.size(); i++)
         if (lines[i].indexOf('\x01') >= 0) { at = i; lines[i].replace('\x01', '_'); }
-      frame("", UI_GOLD, "` save  Tab time  Fn+,/ move");
+      frame("", UI_GOLD, "` save  Tab time  Fn+arrows move");
       int top = max(0, at - 8);
       for (int i = top; i < (int)lines.size() && i < top + 9; i++)
         text(lines[i], 10, 28 + (i - top) * 10, WHITE);
@@ -1560,6 +1607,7 @@ void settings() {
 // ---------- home ----------
 // ---------- music ----------
 bool shuffled = false;
+int repeatMode = 0;   // 0 off, 1 repeat one, 2 repeat all
 String lower(String v) { v.toLowerCase(); return v; }
 bool isAudio(const String& n) {
   String l = lower(n);
@@ -1587,6 +1635,56 @@ void gather(const String& dir, std::vector<String>& out, int depth = 0) {
   readDir(dir, dirs, files);
   for (auto& f : files) if (out.size() < 500) out.push_back(f);
   if (depth < 4) for (auto& d : dirs) gather(d, out, depth + 1);
+}
+// ---------- favorite songs: one path per line in a plain text file ----------
+bool isFavorite(const String& path) {
+  File f = SD.open("/favorites.txt");
+  if (!f) return false;
+  bool found = false;
+  while (f.available()) {
+    String l = f.readStringUntil('\n');
+    l.trim();
+    if (l == path) { found = true; break; }
+  }
+  f.close();
+  return found;
+}
+bool toggleFavorite(const String& path) {   // returns the new state
+  std::vector<String> keep;
+  File f = SD.open("/favorites.txt");
+  bool had = false;
+  if (f) {
+    while (f.available()) {
+      String l = f.readStringUntil('\n');
+      l.trim();
+      if (!l.length()) continue;
+      if (l == path) { had = true; continue; }
+      keep.push_back(l);
+    }
+    f.close();
+  }
+  if (!had) keep.push_back(path);
+  File o = SD.open("/favorites.txt", FILE_WRITE);
+  if (o) { for (auto& l : keep) o.println(l); o.close(); }
+  return !had;
+}
+// also quietly drops any favorite whose file no longer exists on the card
+void gatherFavorites(std::vector<String>& out) {
+  File f = SD.open("/favorites.txt");
+  if (!f) return;
+  bool stale = false;
+  while (f.available()) {
+    String l = f.readStringUntil('\n');
+    l.trim();
+    if (!l.length()) continue;
+    if (SD.exists(l)) out.push_back(l);
+    else stale = true;
+  }
+  f.close();
+  if (stale) {
+    File o = SD.open("/favorites.txt", FILE_WRITE);
+    if (o) { for (auto& p : out) o.println(p); o.close(); }
+  }
 }
 // play order; in shuffle mode the chosen track stays first
 std::vector<int> makeOrder(int count, int first, int& pos) {
@@ -1712,9 +1810,10 @@ void freeArt() {
 }
 
 String songTitle(const String& path);
+void heart(int x, int y);
 void drawRecord(const String& path, float progress, bool paused, float angle, int num, int total) {
   uint16_t a = UI_PURPLE;
-  frame(paused ? "Paused" : "", a, ",/ skip  space pause  x stop  s mix");
+  frame(paused ? "Paused" : "", a, ",/ skip  sp pause  r rpt  f fav");
   if (artOk) {
     art.pushSprite(&cv, 14, 30);
     cv.drawRoundRect(12, 28, 76, 76, 4, a);
@@ -1732,6 +1831,8 @@ void drawRecord(const String& path, float progress, bool paused, float angle, in
   text(album.substring(0, 22), 96, 67, DIM);
   text(String(num) + " of " + String(total), 96, 84, a);
   if (shuffled) text("SHUFFLE", 182, 84, LIME);
+  if (repeatMode) text(repeatMode == 1 ? "REPEAT 1" : "REPEAT ALL", 150, 96, UI_BLUE);
+  if (isFavorite(path)) heart(226, 30);
   cv.fillRoundRect(14, 108, 212, 6, 3, CARD);
   cv.fillRoundRect(14, 108, max(6, (int)(212 * progress)), 6, 3, a);
   show();
@@ -1841,8 +1942,12 @@ void musicTask(void*) {
       if (mSrc->getSize()) mProgress = (float)mSrc->getPos() / mSrc->getSize();
     } else {
       closeTrack(false);
-      mPos++;
+      if (repeatMode != 1) mPos++;   // repeat-one: stay on the same track
       mActive = openTrack();
+      if (!mActive && repeatMode == 2 && !mOrder.empty()) {   // repeat-all: wrap to the start
+        mPos = 0;
+        mActive = openTrack();
+      }
     }
     vTaskDelay(1);
   }
@@ -1854,7 +1959,7 @@ void musicStop() {
     musicSend(M_STOP);
     while (!mAck) delay(5);
   }
-  audioOff();
+  if (mWasActive) audioOff();   // skip the teardown (and its click) if the chip was already off
 }
 void musicPlay(const std::vector<String>& list, int first) {
   musicStop();
@@ -1894,6 +1999,8 @@ void nowPlaying() {
         prefs.putBool("shuf", shuffled);
         musicSend(M_SHUF);
       }
+      if (k.c == 'r') { repeatMode = (repeatMode + 1) % 3; prefs.putInt("repeat", repeatMode); }
+      if (k.c == 'f') toast(toggleFavorite(nowPath()) ? "Added to favorites" : "Removed from favorites", UI_PINK);
       if (k.up) stepVolume(1);
       if (k.down) stepVolume(-1);
       M5Cardputer.Speaker.setVolume(volume);
@@ -1935,13 +2042,21 @@ void music() {
   int sel = 0;
   uint32_t drawn = 0;
   while (true) {
-    int total = 1 + dirs.size() + files.size(), nd = dirs.size();
+    bool showFav = dir == "/music";
+    int favBase = showFav ? 1 : 0;
+    int total = 1 + favBase + dirs.size() + files.size(), nd = dirs.size();
     if (millis() - drawn > 3000) {
       drawn = millis();
+      String rpt = repeatMode == 1 ? "1" : repeatMode == 2 ? "A" : "-";
       frame(dir == "/music" ? String("") : baseName(dir).substring(0, 14), UI_PURPLE,
-            shuffled ? "p player  s shuffle: ON  ` back" : "p player  s shuffle: off  ` back");
+            ("p plyr  s:" + String(shuffled ? "on" : "-") + "  r:" + rpt + "  f fav").c_str());
       for (int i = max(0, sel - 4), y = 27; i < total && y < 115; i++, y += 19) {
-        String label = i == 0 ? String("> Play all") : i <= nd ? "[" + baseName(dirs[i - 1]) + "]" : baseName(files[i - 1 - nd]);
+        bool isFile = i > favBase + nd;
+        String fav = isFile && isFavorite(files[i - 1 - favBase - nd]) ? "* " : "";
+        String label = i == 0 ? String("> Play all")
+                       : showFav && i == 1 ? String("* Favorites")
+                       : i <= favBase + nd ? "[" + baseName(dirs[i - 1 - favBase]) + "]"
+                       : fav + baseName(files[i - 1 - favBase - nd]);
         cv.fillRoundRect(8, y, 224, 17, 5, i == sel ? UI_PURPLE : CARD);
         text(label.substring(0, 35), 14, y + 5, i == sel ? BG : WHITE);
       }
@@ -1958,14 +2073,22 @@ void music() {
       if (k.up) sel = (sel + total - 1) % total;
       if (k.down) sel = (sel + 1) % total;
       if (k.c == 's') { shuffled = !shuffled; prefs.putBool("shuf", shuffled); }
+      if (k.c == 'r') { repeatMode = (repeatMode + 1) % 3; prefs.putInt("repeat", repeatMode); }
+      if (k.c == 'f' && sel > favBase + nd)
+        toast(toggleFavorite(files[sel - 1 - favBase - nd]) ? "Added to favorites" : "Removed from favorites", UI_PINK);
       if (k.c == 'p') openPlayer();
       if (k.enter) {
         if (sel == 0) {
           std::vector<String> all;
           gather(dir, all);
           playQueue(all, shuffled && all.size() ? esp_random() % all.size() : 0);
-        } else if (sel <= nd) { dir = dirs[sel - 1]; moved = true; }
-        else playQueue(files, sel - 1 - nd);
+        } else if (showFav && sel == 1) {
+          std::vector<String> favs;
+          gatherFavorites(favs);
+          if (favs.empty()) toast("No favorites yet\nPress f on a song", UI_GOLD);
+          else playQueue(favs, shuffled && favs.size() ? esp_random() % favs.size() : 0);
+        } else if (sel <= favBase + nd) { dir = dirs[sel - 1 - favBase]; moved = true; }
+        else playQueue(files, sel - 1 - favBase - nd);
       }
       if (moved) {
         dirs.clear();
@@ -2276,7 +2399,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4"
+#define BREE_VERSION "2.4.8"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2431,9 +2554,9 @@ bool imageSize(const String& path, int& w, int& h) {
   f.close();
   return w > 0 && h > 0;
 }
-void viewImages(const std::vector<String>& list, int i) {
+void viewImages(std::vector<String> list, int i) {
   if (list.empty()) { toast("No pictures yet", UI_PINK); return; }
-  bool label = true, quit = false;
+  bool label = true, quit = false, zoomed = false;
   while (!quit) {
     String path = list[i], l = lower(path);
     int step = 0;
@@ -2448,6 +2571,17 @@ void viewImages(const std::vector<String>& list, int i) {
         if (k.right) step = 1;
         if (k.left) step = -1;
         if (k.c == ' ') { label = !label; step = 2; }   // redraw
+        if (k.c == 'z' && !l.endsWith(".gif")) { zoomed = !zoomed; step = 2; }
+        if (k.del) {
+          bool removed = confirmDelete("Delete this picture?");
+          if (removed) {
+            SD.remove(path);
+            list.erase(list.begin() + i);
+            if (list.empty()) { quit = true; return; }
+            if (i >= (int)list.size()) i = list.size() - 1;
+          }
+          step = 2;   // redraw either way: the next photo, or this one again, with the loading box so it's clear something happened
+        }
       }
     };
     cv.fillRoundRect(60, 52, 120, 30, 8, CARD);   // over whatever is on screen now
@@ -2471,7 +2605,8 @@ void viewImages(const std::vector<String>& list, int i) {
       int w, h;
       ok = imageSize(path, w, h);
       if (ok) {
-        float sc = min(1.0f, min(240.0f / w, 135.0f / h));
+        float sc = min(240.0f / w, 135.0f / h);
+        sc = zoomed ? sc * 2.0f : min(1.0f, sc);
         if (l.endsWith(".png")) cv.drawPngFile(SD, path.c_str(), 0, 0, 240, 135, 0, 0, sc, sc, middle_center);
         else if (l.endsWith(".bmp")) cv.drawBmpFile(SD, path.c_str(), 0, 0, 240, 135, 0, 0, sc, sc, middle_center);
         else cv.drawJpgFile(SD, path.c_str(), 0, 0, 240, 135, 0, 0, sc, sc, middle_center);
@@ -3055,7 +3190,7 @@ void home(int sel) {
   text(names[sel], 120 - strlen(names[sel]) * 6, 87, BG, 2);
   text("<", 11, 60, c, 2);
   text(">", 219, 60, c, 2);
-  const int place[] = {0, 1, 2, 7, 8, 5, 6, 4, 3};   // dot position of each card
+  const int place[] = {0, 1, 2, 6, 8, 3, 7, 5, 4};   // dot position of each card
   for (int k = 0; k < 9; k++) cv.fillCircle(72 + k * 12, 115, k == place[sel] ? 3 : 2, k == place[sel] ? c : DIM);
   show();
 }
@@ -3097,6 +3232,7 @@ void setup() {
   server.on("/api/mkdir", HTTP_POST, makeFolder);
   server.on("/upload", HTTP_POST, uploadDone, uploadData);
   shuffled = prefs.getBool("shuf", false);
+  repeatMode = prefs.getInt("repeat", 0);
   musicQ = xQueueCreate(8, 1);
   musicLock = xSemaphoreCreateMutex();
   xTaskCreatePinnedToCore(musicTask, "music", 16384, nullptr, 2, nullptr, 0);
@@ -3109,8 +3245,8 @@ void setup() {
 }
 
 void loop() {
-  // Voice, Notepad, Music, Photos, Files, Weather, System, Transfer, Settings
-  static const int order[] = {0, 1, 2, 8, 7, 5, 6, 3, 4};
+  // Recorder, Notepad, Music, Weather, Photos, Files, Transfer, System, Settings
+  static const int order[] = {0, 1, 2, 5, 8, 7, 3, 6, 4};
   static int pos = 0;
   static bool redraw = true, warned = false;
   static uint32_t drawn = 0;
