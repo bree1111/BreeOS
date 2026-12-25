@@ -157,6 +157,7 @@ void pollSync() {
   if (clockSet() || millis() - syncStart > 30000) {
     syncing = false;
     if (clockSet() && atHome) refreshHomeWeather();
+    WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
   }
 }
@@ -243,6 +244,7 @@ void flushKeys() {
 void napUntilG0() {
   saveSettings();
   audioOff();
+  WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   M5Cardputer.Display.setBrightness(0);
   M5Cardputer.Display.sleep();
@@ -473,6 +475,7 @@ void record() {
   c.mpeg.bitr = 64;
   // The encoder needs about 90 KB in one piece, so free what we can first
   musicStop();
+  WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   syncing = false;
   struct SmallScreen {   // puts the full-colour screen buffer back on the way out
@@ -856,6 +859,7 @@ bool connectWifi() {
     delay(20);
   }
   if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     toast("Couldn't connect", UI_PINK);
     return false;
@@ -1530,6 +1534,7 @@ void transfer() {
   }
   server.stop();
   MDNS.end();
+  WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
 }
 
@@ -1601,6 +1606,7 @@ void settings() {
       if (k.enter && sel == 11) prompt("Wi-Fi password", wpass, 63);
       if (k.enter && sel == 12 && connectWifi()) {
         toast(clockSet() ? "Clock set" : "No time received", clockSet() ? LIME : UI_PINK);
+        WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
       }
     }
@@ -1851,7 +1857,13 @@ int mPos = 0;
 volatile int mNum = 0, mTotal = 0;
 volatile float mProgress = 0;
 volatile bool mAck = false;
+volatile long mOpenAt = 0;    // byte offset openTrack() should seek to on its next open, 0 = start of file
 String mPath;
+// a weather refresh needs music's decode buffers back (no PSRAM on this chip) --
+// these remember enough to pick the same track back up once the user asks for it
+bool weatherPausedMusic = false;
+long weatherResumePos = 0;
+String weatherResumeTitle;
 Out musicOut;                      // static, so its buffers outlive each track
 AudioFileSourceSD* mSrc = nullptr;
 AudioGenerator* mGen = nullptr;
@@ -1903,6 +1915,8 @@ bool openTrack() {
         mSrc->seek(10 + ((h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9]), SEEK_SET);
       else mSrc->seek(0, SEEK_SET);
     }
+    if (mOpenAt > 0) { mSrc->seek(mOpenAt, SEEK_SET); mOpenAt = 0; }   // resume spot -- seek before begin(),
+                                                                       // never into an already-running decoder
     if (mSrc->isOpen() && mGen->begin(mSrc, &musicOut)) {
       xSemaphoreTake(musicLock, portMAX_DELAY);
       mPath = path;
@@ -1967,6 +1981,7 @@ void musicStop() {
 }
 void musicPlay(const std::vector<String>& list, int first) {
   musicStop();
+  weatherPausedMusic = false;    // a real new play cancels any weather-pause bookkeeping
   mList = list;                  // safe: the task is idle
   mOrder = makeOrder(list.size(), first, mPos);
   mPaused = false;
@@ -1976,6 +1991,29 @@ void musicPlay(const std::vector<String>& list, int first) {
   mAck = false;
   musicSend(M_START);
   while (!mAck) delay(5);
+}
+// stops music to free its decode buffers for a weather fetch, remembering where to pick back up
+void pauseMusicForWeather() {
+  if (!mActive) return;
+  toast("Pausing music to\nrefresh weather...", CYAN_);
+  weatherResumeTitle = songTitle(mPath);
+  weatherResumePos = mSrc ? (long)mSrc->getPos() : 0;
+  weatherPausedMusic = true;
+  musicStop();
+}
+// picks the same track back up at the same spot, once the user asks for it --
+// doesn't wait on the music task (it's called from the UI's own key-reading loop,
+// which should never block on another task); the resume offset is applied by
+// openTrack() itself before the decoder starts, not as a live seek afterward
+void resumeMusicAfterWeather() {
+  if (!weatherPausedMusic || mList.empty()) return;
+  weatherPausedMusic = false;
+  mPaused = false;
+  mOpenAt = weatherResumePos;
+  M5Cardputer.Speaker.begin();
+  M5Cardputer.Speaker.setVolume(volume);
+  mWasActive = true;
+  musicSend(M_START);
 }
 void musicPoll() {
   static String remembered;
@@ -2208,6 +2246,7 @@ bool chooseLocation() {
     }
     std::stable_sort(found.begin(), found.end(), [](const Place& a, const Place& b) { return a.us && !b.us; });
   }
+  WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   if (found.empty()) { toast("No place found", UI_PINK); return false; }
   int sel = 0;
@@ -2373,15 +2412,19 @@ void weather() {
     time_t when = same ? (time_t)prefs.getULong("wat", 0) : 0;
     bool fresh = j.length() && ((fetchedAt && millis() - fetchedAt < 1800000UL) ||
                                 (clockSet() && when && time(nullptr) - when < 1800));
-    if ((force || !fresh) && connectWifi()) {
-      frame("", CYAN_, "");
-      text("Checking the sky...", 63, 62, WHITE);
-      show();
-      if (fetchForecast(metric)) {
-        j = prefs.getString("wj", "");
-        when = prefs.getULong("wat", 0);
-      } else toast("Couldn't update", UI_PINK);
-      WiFi.mode(WIFI_OFF);
+    if (force || !fresh) {
+      pauseMusicForWeather();
+      if (connectWifi()) {
+        frame("", CYAN_, "");
+        text("Checking the sky...", 63, 62, WHITE);
+        show();
+        if (fetchForecast(metric)) {
+          j = prefs.getString("wj", "");
+          when = prefs.getULong("wat", 0);
+        } else toast("Couldn't update\nHeap: " + String(ESP.getFreeHeap() / 1024) + " KB", UI_PINK);
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_OFF);
+      }
     }
     force = false;
     weatherStamp = when ? stamp(h12 ? "%b %d %I:%M %p" : "%b %d %H:%M", when) : String("");
@@ -2403,7 +2446,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.12"
+#define BREE_VERSION "2.4.21"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -2432,6 +2475,7 @@ std::vector<String> runCommand(const String& cmd, const String& card) {
     std::vector<String> r;
     if (cmd == "ip") r = {"IP:      " + WiFi.localIP().toString(), "Gateway: " + WiFi.gatewayIP().toString()};
     else r = {"Connected to " + WiFi.SSID(), "Signal: " + String(WiFi.RSSI()) + " dBm"};
+    WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     return r;
   }
@@ -3103,20 +3147,21 @@ void dashboard() {
                     : hour < 0 ? "Nice to see you" : hour < 12 ? "Good morning!" : hour < 17 ? "Good afternoon!" : "Good evening!";
   // one line at the bottom: Sprout talking, a warning, the song, or a greeting
   const int y = 119;
-  if (millis() < sproutUntil || batLow || !mActive) {
+  if (millis() < sproutUntil || batLow || (!mActive && !weatherPausedMusic)) {
     String say = millis() < sproutUntil ? sproutSays
                  : !batLow && millis() < 10000 ? String("Press i for help") : String(msg);
     text(say, 120 - say.length() * 3, y, UI_GOLD);
   } else {
-    String line = songTitle(nowPath());
-    if (mPaused) line = "Paused: " + line;
+    bool pausedLook = mPaused || weatherPausedMusic;
+    String line = mActive ? songTitle(nowPath()) : weatherResumeTitle;
+    if (pausedLook) line = "Paused: " + line;
     if (line.length() > 33) {   // scroll long titles
       String loop = line + "    ";
       int at = (millis() / 300) % loop.length();
       line = (loop + loop).substring(at, at + 33);
     }
     int x = 120 - (line.length() * 6 + 12) / 2;
-    uint16_t c = mPaused ? DIM : CYAN_;
+    uint16_t c = pausedLook ? DIM : CYAN_;
     cv.fillCircle(x + 2, y + 6, 2, c);   // little music note
     cv.drawFastVLine(x + 4, y - 1, 7, c);
     cv.drawFastHLine(x + 4, y - 1, 4, c);
@@ -3324,7 +3369,7 @@ void setup() {
   repeatMode = prefs.getInt("repeat", 0);
   musicQ = xQueueCreate(8, 1);
   musicLock = xSemaphoreCreateMutex();
-  xTaskCreatePinnedToCore(musicTask, "music", 16384, nullptr, 2, nullptr, 0);
+  xTaskCreatePinnedToCore(musicTask, "music", 16384, nullptr, 2, nullptr, 1);
   mountSD();
   timeval zero = {0, 0};
   settimeofday(&zero, nullptr);   // throw away any leftover time
@@ -3349,6 +3394,9 @@ void loop() {
   warned = batLow;
   for (auto& k : readKeys(false)) {
     redraw = true;
+    // closing an app (like Weather) lands back on the menu, not the dashboard --
+    // let space resume paused music from there too, not just from the dashboard
+    if (k.c == ' ' && !atHome && weatherPausedMusic) { resumeMusicAfterWeather(); continue; }
     if (atHome) {
       if (k.enter || k.left || k.right) atHome = false;
       if (k.c == 'i') homeHelp();
@@ -3357,16 +3405,20 @@ void loop() {
       if (k.c == 'j') sproutDo(3);
       if (k.c == 'c') sproutDo(4);
       if (k.c == 'p') openPlayer();
-      if (k.c == ' ' && mActive) mPaused = !mPaused;
-      if (k.c == 'x') musicStop();
+      if (k.c == ' ') { if (weatherPausedMusic) resumeMusicAfterWeather(); else if (mActive) mPaused = !mPaused; }
+      if (k.c == 'x') { musicStop(); weatherPausedMusic = false; }
       if (k.up) stepVolume(1);
       if (k.down) stepVolume(-1);
       if (k.up || k.down) M5Cardputer.Speaker.setVolume(volume);
       if (k.c == 'r') {
         if (!prefs.isKey("wname")) toast("Set up Weather first", UI_GOLD);
-        else if (connectWifi()) {
-          if (!fetchForecast(prefs.getBool("metric", false))) toast("Couldn't update", UI_PINK);
-          WiFi.mode(WIFI_OFF);
+        else {
+          pauseMusicForWeather();
+          if (connectWifi()) {
+            if (!fetchForecast(prefs.getBool("metric", false))) toast("Couldn't update\nHeap: " + String(ESP.getFreeHeap() / 1024) + " KB", UI_PINK);
+            WiFi.disconnect(true);
+            WiFi.mode(WIFI_OFF);
+          }
         }
       }
       break;
