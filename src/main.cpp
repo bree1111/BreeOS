@@ -1,4 +1,3 @@
-// BreeOS: voice notes + notepad for M5Stack Cardputer ADV
 #include <FS.h>
 #include <SPI.h>
 #include <SD.h>
@@ -78,6 +77,7 @@ int bright = 80, sleepSec = 60, gain = 4, accent = 0, zone = 0;
 String ssid, wpass;
 bool h12 = false;
 bool batPct = false;   // number beside the battery icon
+bool arcMenu = false;   // false: classic one-card menu, true: the list-with-recents experiment
 int napMin = 10;       // minutes idle before deep sleep, 0 = never
 const int SLEEPS[] = {0, 30, 60, 120, 300};
 const char* ZONES[] = {"PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0", "EST5EDT,M3.2.0,M11.1.0", "UTC0"};
@@ -225,6 +225,7 @@ void saveSettings() {
   prefs.putInt("gain", gain); prefs.putInt("theme", accent); prefs.putInt("zone", zone);
   prefs.putBool("h12", h12); prefs.putBool("batpct", batPct); prefs.putInt("nap", napMin);
   prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
+  prefs.putBool("arcmenu", arcMenu);
 }
 bool keysReset = false;   // tells readKeys to forget which keys were down
 // The keyboard chip queues key presses while we're busy: read them all and drop them.
@@ -1533,6 +1534,7 @@ void transfer() {
 }
 
 // ---------- settings ----------
+
 void settings() {
   int sel = 0;
   while (true) {
@@ -1546,6 +1548,7 @@ void settings() {
       String("Time zone    ") + ZNAMES[zone],
       String("Clock        ") + (h12 ? "12h" : "24h"),
       String("Battery %    ") + (batPct ? "On" : "Off"),
+      String("Menu style   ") + (arcMenu ? "List" : "Classic"),
       "Wi-Fi name   " + ssid.substring(0, 20),
       "Wi-Fi pass   " + String(wpass.length() ? "******" : ""),
       "Sync clock now",
@@ -1565,8 +1568,8 @@ void settings() {
         tzset();
         return;
       }
-      if (k.up) sel = (sel + 12) % 13;
-      if (k.down) sel = (sel + 1) % 13;
+      if (k.up) sel = (sel + 13) % 14;
+      if (k.down) sel = (sel + 1) % 14;
       if (d && sel == 0) M5Cardputer.Display.setBrightness(bright = constrain(bright + d * 25, 30, 255));
       if (d && sel == 1) {
         int i = 0;
@@ -1585,7 +1588,8 @@ void settings() {
       if (d && sel == 6) zone = (zone + d + 5) % 5;
       if (d && sel == 7) h12 = !h12;
       if (d && sel == 8) batPct = !batPct;
-      if (k.enter && sel == 12 && confirmDelete("Reset all settings?")) {
+      if (d && sel == 9) arcMenu = !arcMenu;
+      if (k.enter && sel == 13 && confirmDelete("Reset all settings?")) {
         prefs.clear();
         WiFi.persistent(true);
         WiFi.mode(WIFI_STA);
@@ -1593,9 +1597,9 @@ void settings() {
         delay(200);
         ESP.restart();
       }
-      if (k.enter && sel == 9) prompt("Wi-Fi name", ssid, 32);
-      if (k.enter && sel == 10) prompt("Wi-Fi password", wpass, 63);
-      if (k.enter && sel == 11 && connectWifi()) {
+      if (k.enter && sel == 10) prompt("Wi-Fi name", ssid, 32);
+      if (k.enter && sel == 11) prompt("Wi-Fi password", wpass, 63);
+      if (k.enter && sel == 12 && connectWifi()) {
         toast(clockSet() ? "Clock set" : "No time received", clockSet() ? LIME : UI_PINK);
         WiFi.mode(WIFI_OFF);
       }
@@ -2399,7 +2403,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.8"
+#define BREE_VERSION "2.4.9"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3195,6 +3199,89 @@ void home(int sel) {
   show();
 }
 
+void rowIcon(int id, int cx, int cy, uint16_t c) {
+  // no backing box: just the strokes themselves, straight lines and tiny dots, same spirit as the now-playing note
+  switch (id) {
+    case 0: {   // recorder: sound wave bars
+      const int h[] = {4, 10, 7, 12, 5};
+      for (int k = 0; k < 5; k++) cv.fillRect(cx - 8 + k * 4, cy - h[k] / 2, 2, h[k], c);
+      break;
+    }
+    case 1:   // notepad: three lines, no body
+      cv.fillRect(cx - 5, cy - 4, 10, 2, c);
+      cv.fillRect(cx - 5, cy - 1, 7, 2, c);
+      cv.fillRect(cx - 5, cy + 2, 9, 2, c);
+      break;
+    case 2:   // music note, same as the now-playing one
+      cv.fillCircle(cx - 2, cy + 4, 2, c);
+      cv.drawFastVLine(cx, cy - 5, 9, c);
+      cv.drawFastHLine(cx, cy - 5, 4, c);
+      break;
+    case 3:   // transfer: an up arrow stacked right above a down arrow
+      cv.drawFastHLine(cx, cy - 7, 1, c);
+      cv.drawFastHLine(cx - 1, cy - 6, 3, c);
+      cv.drawFastHLine(cx - 2, cy - 5, 5, c);
+      cv.drawFastVLine(cx, cy - 4, 3, c);
+      cv.drawFastVLine(cx, cy + 1, 3, c);
+      cv.drawFastHLine(cx - 2, cy + 4, 5, c);
+      cv.drawFastHLine(cx - 1, cy + 5, 3, c);
+      cv.drawFastHLine(cx, cy + 6, 1, c);
+      break;
+    case 5:   // weather: a cloud puff
+      cv.fillRoundRect(cx - 5, cy, 10, 5, 2, c);
+      cv.fillRoundRect(cx - 2, cy - 3, 6, 4, 2, c);
+      break;
+    case 6:   // little monitor
+      cv.fillRect(cx - 5, cy - 4, 10, 7, c);
+      cv.fillRect(cx - 2, cy + 4, 4, 2, c);
+      break;
+    case 7:   // folder
+      cv.fillRect(cx - 5, cy - 2, 4, 2, c);
+      cv.fillRect(cx - 5, cy, 10, 6, c);
+      break;
+    case 8:   // picture: double-outlined frame, bolder, + a dot
+      cv.drawRect(cx - 5, cy - 5, 10, 8, c);
+      cv.drawRect(cx - 4, cy - 4, 8, 6, c);
+      cv.fillCircle(cx + 2, cy - 2, 1, c);
+      break;
+    default:  // settings: small cog wheel, hub + four straight teeth
+      cv.fillRoundRect(cx - 3, cy - 3, 6, 6, 1, c);
+      cv.fillRect(cx - 1, cy - 6, 2, 3, c);
+      cv.fillRect(cx - 1, cy + 3, 2, 3, c);
+      cv.fillRect(cx - 6, cy - 1, 3, 2, c);
+      cv.fillRect(cx + 3, cy - 1, 3, 2, c);
+      break;
+  }
+}
+
+void homeList(int sel) {
+  frame("", CYAN_, "");
+  const char* names[] = {"Recorder", "Notepad", "Music", "Transfer", "Settings", "Weather", "System", "Files", "Photos"};
+  const uint16_t cols[] = {UI_PINK, UI_GOLD, UI_PURPLE, LIME, CYAN_, UI_BLUE, UI_ORANGE, UI_SAND, UI_MINT};
+  const char keyOf[] = {'R', 'N', 'M', 'T', 'S', 'W', 'I', 'F', 'P'};
+  static const int order[] = {0, 1, 2, 5, 8, 7, 3, 6, 4};
+  int at = 0;
+  for (int i = 0; i < 9; i++) if (order[i] == sel) at = i;
+
+  int rows = 4, rowH = 26, top = max(0, min(at - rows / 2, 9 - rows));
+  for (int i = top, y = 24; i < 9 && i < top + rows; i++, y += rowH) {
+    int id = order[i];
+    bool on = i == at;
+    uint16_t c = cols[id];
+    if (on) cv.fillRoundRect(8, y, 212, 22, 5, c);
+    rowIcon(id, 22, y + 11, on ? BG : c);
+    text(names[id], 38, y + 7, on ? BG : WHITE);
+    text(String(keyOf[id]), 206, y + 7, on ? BG : DIM);
+  }
+  int railX = 226, railY = 24, railH = rows * rowH - 2;
+  cv.drawRect(railX, railY, 3, railH, DIM);
+  int thumbH = max(8, railH * rows / 9);
+  int thumbY = railY + (railH - thumbH) * top / max(1, 9 - rows);
+  cv.fillRect(railX, thumbY, 3, thumbH, WHITE);
+  show();
+}
+
+// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes + notepad for M5Stack Cardputer ADV
 void setup() {
   gpio_deep_sleep_hold_dis();
   gpio_hold_dis(GPIO_NUM_38);
@@ -3211,6 +3298,7 @@ void setup() {
   zone = prefs.getInt("zone", 0);
   h12 = prefs.getBool("h12", false);
   batPct = prefs.getBool("batpct", false);
+  arcMenu = prefs.getBool("arcmenu", false);
   napMin = prefs.getInt("nap", 10);
   ssid = prefs.getString("ssid", "");
   wpass = prefs.getString("wpass", "");
@@ -3252,7 +3340,7 @@ void loop() {
   static uint32_t drawn = 0;
   if (redraw || millis() - drawn > (atHome ? 100 : 2000)) {
     if (atHome && cardStale && sdOk && !redraw && !mActive) readCard();   // after the first frame is up
-    if (atHome) dashboard(); else home(order[pos]);
+    if (atHome) dashboard(); else if (arcMenu) homeList(order[pos]); else home(order[pos]);
     redraw = false;
     drawn = millis();
   }
@@ -3283,10 +3371,21 @@ void loop() {
       break;
     }
     if (k.esc) atHome = true;
-    if (k.left) pos = (pos + 8) % 9;
-    if (k.right) pos = (pos + 1) % 9;
-    if (k.enter) {
-      int sel = order[pos];
+    if (!arcMenu) {
+      if (k.left) pos = (pos + 8) % 9;
+      if (k.right) pos = (pos + 1) % 9;
+    } else {
+      if (k.up || k.left) pos = (pos + 8) % 9;
+      if (k.down || k.right) pos = (pos + 1) % 9;
+    }
+    int openId = -1;
+    if (arcMenu && k.c) {
+      const char keyOf[] = {'r', 'n', 'm', 't', 's', 'w', 'i', 'f', 'p'};
+      for (int a = 0; a < 9; a++) if (keyOf[a] == k.c) { openId = a; break; }
+    }
+    if (k.enter) openId = order[pos];
+    if (openId >= 0) {
+      int sel = openId;
       if (sel < 2) library(sel == 1);
       else if (sel == 2) music();
       else if (sel == 3) transfer();
