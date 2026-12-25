@@ -2403,7 +2403,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.11"
+#define BREE_VERSION "2.4.12"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
