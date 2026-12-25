@@ -73,7 +73,7 @@ void applyTheme(int i) {
   for (int k = 0; k < 9; k++) *dst[k] = t.c[k];
 }
 
-int bright = 80, sleepSec = 60, gain = 4, accent = 0, zone = 0;
+int bright = 30, sleepSec = 60, gain = 4, accent = 0, zone = 0;
 String ssid, wpass;
 bool h12 = false;
 bool batPct = false;   // number beside the battery icon
@@ -2403,7 +2403,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.9"
+#define BREE_VERSION "2.4.11"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3203,8 +3203,8 @@ void rowIcon(int id, int cx, int cy, uint16_t c) {
   // no backing box: just the strokes themselves, straight lines and tiny dots, same spirit as the now-playing note
   switch (id) {
     case 0: {   // recorder: sound wave bars
-      const int h[] = {4, 10, 7, 12, 5};
-      for (int k = 0; k < 5; k++) cv.fillRect(cx - 8 + k * 4, cy - h[k] / 2, 2, h[k], c);
+      const int h[] = {3, 7, 5, 8, 4};
+      for (int k = 0; k < 5; k++) cv.fillRect(cx - 6 + k * 3, cy - h[k] / 2, 2, h[k], c);
       break;
     }
     case 1:   // notepad: three lines, no body
@@ -3244,11 +3244,12 @@ void rowIcon(int id, int cx, int cy, uint16_t c) {
       cv.drawRect(cx - 4, cy - 4, 8, 6, c);
       cv.fillCircle(cx + 2, cy - 2, 1, c);
       break;
-    default:  // settings: small cog wheel, hub + four straight teeth
-      cv.fillRoundRect(cx - 3, cy - 3, 6, 6, 1, c);
-      cv.fillRect(cx - 1, cy - 6, 2, 3, c);
-      cv.fillRect(cx - 1, cy + 3, 2, 3, c);
-      cv.fillRect(cx - 6, cy - 1, 3, 2, c);
+    default:   // settings: equalizer sliders, three tracks with a knob at a different height on each
+      cv.drawFastVLine(cx - 4, cy - 6, 12, c);
+      cv.fillRect(cx - 5, cy - 3, 3, 2, c);
+      cv.drawFastVLine(cx, cy - 6, 12, c);
+      cv.fillRect(cx - 1, cy + 2, 3, 2, c);
+      cv.drawFastVLine(cx + 4, cy - 6, 12, c);
       cv.fillRect(cx + 3, cy - 1, 3, 2, c);
       break;
   }
@@ -3268,7 +3269,7 @@ void homeList(int sel) {
     int id = order[i];
     bool on = i == at;
     uint16_t c = cols[id];
-    if (on) cv.fillRoundRect(8, y, 212, 22, 5, c);
+    if (on) cv.fillRect(8, y, 212, 22, c);
     rowIcon(id, 22, y + 11, on ? BG : c);
     text(names[id], 38, y + 7, on ? BG : WHITE);
     text(String(keyOf[id]), 206, y + 7, on ? BG : DIM);
@@ -3290,7 +3291,7 @@ void setup() {
   prefs.begin("advos");
   rot = prefs.getInt("rot2", (prefs.getInt("rot", 1) + 3) % 4);
   volume = prefs.getInt("vol", 150);
-  bright = prefs.getInt("bri", 80);
+  bright = prefs.getInt("bri", 30);
   sleepSec = prefs.getInt("slp", 60);
   gain = prefs.getInt("gain", 4);
   accent = constrain(prefs.getInt("theme", 0), 0, THEME_COUNT - 1);
