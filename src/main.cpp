@@ -28,7 +28,7 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 M5Canvas cv(&M5Cardputer.Display);
 Preferences prefs;
 bool sdOk = false;
-int rot = 1, volume = 150;
+int rot = 1, volume = 10;   // VOLS[4] -- default to 4/15
 // The speaker squares this number, so the steps are tiny at the quiet end
 const int VOLS[] = {0, 3, 5, 7, 10, 14, 19, 26, 35, 47, 63, 84, 112, 150, 200, 255};
 int volLevel() {   // 0 to 15
@@ -2470,7 +2470,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.29"
+#define BREE_VERSION "2.4.32"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3361,7 +3361,7 @@ void setup() {
   M5Cardputer.begin(cfg, true);
   prefs.begin("advos");
   rot = prefs.getInt("rot2", (prefs.getInt("rot", 1) + 3) % 4);
-  volume = prefs.getInt("vol", 150);
+  volume = prefs.getInt("vol", 10);
   bright = prefs.getInt("bri", 30);
   sleepSec = prefs.getInt("slp", 60);
   gain = prefs.getInt("gain", 4);
