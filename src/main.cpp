@@ -3269,7 +3269,7 @@ void homeList(int sel) {
     int id = order[i];
     bool on = i == at;
     uint16_t c = cols[id];
-    if (on) cv.fillRect(8, y, 212, 22, c);
+    if (on) cv.fillRoundRect(8, y, 212, 22, 6, c);
     rowIcon(id, 22, y + 11, on ? BG : c);
     text(names[id], 38, y + 7, on ? BG : WHITE);
     text(String(keyOf[id]), 206, y + 7, on ? BG : DIM);
@@ -3396,6 +3396,7 @@ void loop() {
       else if (sel == 7) fileManager();
       else photos();
       cardStale = true;
+      pos = 0;   // back at the menu, start from the first item again
     }
   }
   if (!timeOk && !syncing && syncTries < 5 && millis() - syncStart > 60000) startSync();
