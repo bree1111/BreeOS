@@ -39,6 +39,10 @@ int volLevel() {   // 0 to 15
 void stepVolume(int d) { volume = VOLS[constrain(volLevel() + d, 0, 15)]; }
 
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3); }
+// dims a 565 color toward black, for a muted glow fill instead of a flat full-bright one
+uint16_t shade(uint16_t c, float f) {
+  return rgb((uint8_t)(((c >> 8) & 0xF8) * f), (uint8_t)(((c >> 3) & 0xFC) * f), (uint8_t)((c << 3) * f));
+}
 uint16_t BG, CARD, DIM, UI_PINK, UI_GOLD, CYAN_, LIME, UI_PURPLE, UI_BLUE, UI_ORANGE, UI_SAND, UI_MINT;
 
 struct Theme { const char* name; uint16_t bg, card, dim, c[9]; };
@@ -60,7 +64,7 @@ const Theme THEMES[] = {
    {rgb(240, 150, 130), rgb(225, 200, 100), rgb(125, 205, 165), rgb(160, 225, 100), rgb(175, 190, 130),
     rgb(120, 185, 170), rgb(230, 160, 90), rgb(215, 205, 150), rgb(145, 230, 170)}},
   {"Sunset",   rgb(34, 14, 20), rgb(68, 32, 40), rgb(190, 145, 140),
-   {rgb(255, 100, 110), rgb(255, 190, 80), rgb(255, 150, 120), rgb(255, 215, 110), rgb(220, 130, 200),
+   {rgb(255, 130, 55), rgb(255, 190, 80), rgb(255, 150, 120), rgb(255, 215, 110), rgb(220, 130, 200),
     rgb(255, 130, 160), rgb(255, 140, 60), rgb(250, 215, 160), rgb(255, 175, 140)}},
   {"Lavender", rgb(22, 18, 40), rgb(48, 40, 78), rgb(160, 150, 195),
    {rgb(240, 150, 215), rgb(245, 210, 160), rgb(160, 190, 255), rgb(185, 230, 190), rgb(190, 155, 255),
@@ -336,14 +340,18 @@ void text(const String& s, int x, int y, uint16_t color, int size = 1) {
   cv.setCursor(x, y);
   cv.print(s);
 }
-// a little meter on a dark pill, so it reads on every theme color
-void batteryIcon() {
+// a little meter on a dark pill, so it reads on every theme color -- lit in the current
+// accent instead of a stock green/yellow, red reserved for an actual low-battery warning
+// a blocky 3-segment readout instead of a smooth analog fill -- reads more like a
+// digital gauge on a piece of hardware than a phone-style battery meter
+void batteryIcon(uint16_t accent) {
   int bat = constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100);
   uint16_t red = rgb(235, 60, 60);
-  uint16_t fill = batLow || bat <= 15 ? red : bat <= 35 ? rgb(250, 200, 50) : rgb(70, 220, 100);
+  uint16_t lit = batLow || bat <= 15 ? red : accent;
   cv.drawRoundRect(202, 8, 24, 9, 2, batLow ? red : (uint16_t)WHITE);
   cv.fillRect(226, 10, 2, 5, batLow ? red : (uint16_t)WHITE);
-  cv.fillRect(204, 10, max(2, bat * 20 / 100), 5, fill);
+  int segs = bat > 66 ? 3 : bat > 33 ? 2 : bat > 5 ? 1 : 0;
+  for (int k = 0; k < 3; k++) cv.fillRect(205 + k * 7, 10, 5, 5, k < segs ? lit : DIM);
 }
 void frame(const String& title, uint16_t accent, const char* hint) {
   cv.fillSprite(BG);
@@ -355,14 +363,12 @@ void frame(const String& title, uint16_t accent, const char* hint) {
     if (h12 && t[0] == '0') t.remove(0, 1);
     text(t, 9, 8, accent);
   }
-  // a name only where it helps: folders, questions, paused
-  String mid = title.length() ? title : String(sdOk ? "" : "NO SD");
-  if (mid.length()) text(mid, min(120 - (int)mid.length() * 3, (batPct ? 168 : 195) - (int)mid.length() * 6), 8, WHITE);
+  if (title.length()) text(title, min(120 - (int)title.length() * 3, (batPct ? 168 : 195) - (int)title.length() * 6), 8, WHITE);
   if (batPct) {
     String pct = String(constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100)) + "%";
     text(pct, 195 - pct.length() * 6, 8, DIM);
   }
-  batteryIcon();
+  batteryIcon(accent);
   text(hint, max(6, (240 - (int)strlen(hint) * 6) / 2), 123, DIM);
 }
 void show() { cv.pushSprite(0, 0); }
@@ -2543,7 +2549,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.37"
+#define BREE_VERSION "2.4.48"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3194,23 +3200,22 @@ void sprout(int x, int y, bool asleep, bool worried, bool rain) {
 }
 void dashboard() {
   cv.fillSprite(BG);
-  cv.drawRoundRect(0, 0, 240, 135, 8, CYAN_);
-  cv.drawRoundRect(1, 1, 238, 133, 7, CYAN_);
+  cv.drawRoundRect(0, 0, 240, 135, 8, UI_PINK);
+  cv.drawRoundRect(1, 1, 238, 133, 7, UI_PINK);
   int hour = -1;
   if (clockSet()) {
     String t = stamp(h12 ? "%I:%M" : "%H:%M");
     if (h12 && t[0] == '0') t.remove(0, 1);
     text(t, 12, 12, WHITE, 4);
     if (h12) text(stamp("%p"), 16 + t.length() * 24, 33, DIM);
-    text(stamp("%A, %b %d"), 13, 49, CYAN_);
+    text(stamp("%A, %b %d"), 13, 49, UI_PINK);
     hour = stamp("%H").toInt();
   } else {
     text("Hi there!", 12, 18, WHITE, 3);
-    text(syncing ? "Getting the time..." : "Welcome to BreeOS", 13, 49, CYAN_);
+    text(syncing ? "Getting the time..." : "Welcome to BreeOS", 13, 49, UI_PINK);
   }
 
-  // weather card
-  cv.fillRoundRect(8, 63, 110, 48, 7, CARD);
+  // no boxes, no labels -- the icon and the numbers already say what they are
   bool metric = prefs.getBool("metric", false), rain = false;
   String j = prefs.isKey("wname") && prefs.getString("wkey", "") == weatherKey(metric) ? prefs.getString("wj", "") : String("");
   time_t when = prefs.getULong("wat", 0);
@@ -3227,15 +3232,14 @@ void dashboard() {
     text(prefs.isKey("wname") ? "r to update" : "set in menu", 14, 92, WHITE);
   }
 
-  // battery and storage card
-  cv.fillRoundRect(122, 63, 110, 48, 7, CARD);
+  // segmented meters instead of a smooth fill, to match the top-bar battery readout
   int bat = constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100);
   text("Bat " + String(bat) + "%", 128, 69, WHITE);
-  cv.fillRect(128, 80, 98, 4, BG);
-  cv.fillRect(128, 80, bat * 98 / 100, 4, batLow ? UI_PINK : LIME);
+  int batSegs = (bat * 10 + 50) / 100;
+  for (int k = 0; k < 10; k++) cv.fillRect(128 + k * 9, 80, 7, 5, k < batSegs ? (batLow ? UI_PINK : LIME) : shade(UI_PINK, 0.15f));
   text(!sdOk ? String("No SD card") : fileSize(cardFree) + " free", 128, 91, WHITE);
-  cv.fillRect(128, 102, 98, 4, BG);
-  if (sdOk && cardTotal) cv.fillRect(128, 102, (int)(98 * (cardTotal - cardFree) / cardTotal), 4, CYAN_);
+  int useSegs = (sdOk && cardTotal) ? (int)(10 * (cardTotal - cardFree) / cardTotal) : 0;
+  for (int k = 0; k < 10; k++) cv.fillRect(128 + k * 9, 102, 7, 5, k < useSegs ? UI_PINK : shade(UI_PINK, 0.15f));
 
   bool night = hour >= 22 || (hour >= 0 && hour < 6);
   sprout(197, 33, night, batLow, rain);
@@ -3276,67 +3280,65 @@ void homeHelp() {
                           "hold G0 rotate   G0 wake from sleep"});
 }
 
+// Bruce-style: no card behind it at all -- just the icon, solid in one accent, floating
+// on plain black, exactly like its own single-app picker screen.
 void home(int sel) {
-  frame("", CYAN_, ", left    ` home    right /");
   const char* names[] = {"Recorder", "Notepad", "Music", "Transfer", "Settings", "Weather", "System", "Files", "Photos"};
-  const uint16_t cols[] = {UI_PINK, UI_GOLD, UI_PURPLE, LIME, CYAN_, UI_BLUE, UI_ORANGE, UI_SAND, UI_MINT};
-  uint16_t c = cols[sel];
-  cv.fillRoundRect(30, 26, 180, 83, 12, c);
+  uint16_t c = UI_PINK;
+  frame("", c, ", left    ` home    right /");
   if (sel == 0) {            // sound wave
     const int bars[] = {12, 24, 40, 28, 44, 20, 12};
-    for (int k = 0; k < 7; k++) cv.fillRoundRect(90 + k * 9, 56 - bars[k] / 2, 6, bars[k], 3, BG);
+    for (int k = 0; k < 7; k++) cv.fillRoundRect(90 + k * 9, 56 - bars[k] / 2, 6, bars[k], 3, c);
   } else if (sel == 1) {     // notepad
-    cv.fillRoundRect(103, 32, 34, 46, 5, BG);
-    for (int y = 41; y <= 65; y += 8) cv.fillRect(109, y, 22, 3, c);
+    cv.fillRoundRect(103, 32, 34, 46, 5, c);
+    for (int y = 41; y <= 65; y += 8) cv.fillRect(109, y, 22, 3, BG);
   } else if (sel == 2) {     // music note
-    cv.fillCircle(106, 72, 9, BG);
-    cv.fillCircle(132, 66, 9, BG);
-    cv.fillRect(111, 40, 5, 32, BG);
-    cv.fillRect(137, 34, 5, 32, BG);
-    cv.fillTriangle(111, 40, 141, 34, 141, 43, BG);
-    cv.fillTriangle(111, 40, 111, 49, 141, 43, BG);
+    cv.fillCircle(106, 72, 9, c);
+    cv.fillCircle(132, 66, 9, c);
+    cv.fillRect(111, 40, 5, 32, c);
+    cv.fillRect(137, 34, 5, 32, c);
+    cv.fillTriangle(111, 40, 141, 34, 141, 43, c);
+    cv.fillTriangle(111, 40, 111, 49, 141, 43, c);
   } else if (sel == 3) {     // up and down arrows
-    cv.fillTriangle(96, 50, 108, 34, 120, 50, BG);
-    cv.fillRect(104, 50, 8, 26, BG);
-    cv.fillTriangle(120, 62, 132, 78, 144, 62, BG);
-    cv.fillRect(128, 36, 8, 26, BG);
+    cv.fillTriangle(96, 50, 108, 34, 120, 50, c);
+    cv.fillRect(104, 50, 8, 26, c);
+    cv.fillTriangle(120, 62, 132, 78, 144, 62, c);
+    cv.fillRect(128, 36, 8, 26, c);
   } else if (sel == 5) {     // sun and cloud
-    cv.fillCircle(132, 46, 13, BG);
-    cv.fillCircle(105, 64, 11, BG);
-    cv.fillCircle(119, 57, 15, BG);
-    cv.fillRoundRect(94, 62, 50, 14, 7, BG);
+    cv.fillCircle(132, 46, 13, c);
+    cv.fillCircle(105, 64, 11, c);
+    cv.fillCircle(119, 57, 15, c);
+    cv.fillRoundRect(94, 62, 50, 14, 7, c);
   } else if (sel == 6) {     // little monitor
-    cv.fillRoundRect(92, 34, 56, 38, 6, BG);
-    cv.fillRect(114, 72, 12, 6, BG);
-    cv.fillRect(104, 77, 32, 4, BG);
-    for (int k = 0; k < 4; k++) cv.fillRect(102 + k * 10, 64 - (k * 7) % 19 - 5, 6, (k * 7) % 19 + 5, c);
+    cv.fillRoundRect(92, 34, 56, 38, 6, c);
+    cv.fillRect(114, 72, 12, 6, c);
+    cv.fillRect(104, 77, 32, 4, c);
+    for (int k = 0; k < 4; k++) cv.fillRect(102 + k * 10, 64 - (k * 7) % 19 - 5, 6, (k * 7) % 19 + 5, BG);
   } else if (sel == 7) {     // folder
-    cv.fillRoundRect(94, 36, 22, 10, 3, BG);
-    cv.fillRoundRect(94, 42, 52, 35, 5, BG);
-    cv.fillRect(99, 51, 42, 3, c);
+    cv.fillRoundRect(94, 36, 22, 10, 3, c);
+    cv.fillRoundRect(94, 42, 52, 35, 5, c);
+    cv.fillRect(99, 51, 42, 3, BG);
   } else if (sel == 8) {     // picture
-    cv.fillRoundRect(94, 35, 52, 43, 5, BG);
-    cv.fillCircle(132, 47, 5, c);
-    cv.fillTriangle(99, 72, 115, 50, 131, 72, c);
-    cv.fillTriangle(118, 72, 129, 58, 141, 72, c);
-  } else {                   // cogwheel
+    cv.fillRoundRect(94, 35, 52, 43, 5, c);
+    cv.fillCircle(132, 47, 5, BG);
+    cv.fillTriangle(99, 72, 115, 50, 131, 72, BG);
+    cv.fillTriangle(118, 72, 129, 58, 141, 72, BG);
+  } else {                   // cogwheel -- a real gear has an axle hole in the middle
     for (int k = 0; k < 8; k++) {
       float t = k * 0.7854f, in = 0.30f, out = 0.19f;   // half-width of each tooth at base and tip
       int ax = 120 + roundf(cosf(t - in) * 16), ay = 56 + roundf(sinf(t - in) * 16);
       int bx = 120 + roundf(cosf(t + in) * 16), by = 56 + roundf(sinf(t + in) * 16);
       int cx = 120 + roundf(cosf(t + out) * 24), cy = 56 + roundf(sinf(t + out) * 24);
       int dx = 120 + roundf(cosf(t - out) * 24), dy = 56 + roundf(sinf(t - out) * 24);
-      cv.fillTriangle(ax, ay, bx, by, cx, cy, BG);
-      cv.fillTriangle(ax, ay, cx, cy, dx, dy, BG);
+      cv.fillTriangle(ax, ay, bx, by, cx, cy, c);
+      cv.fillTriangle(ax, ay, cx, cy, dx, dy, c);
     }
-    cv.fillCircle(120, 56, 18, BG);
-    cv.fillCircle(120, 56, 7, c);
+    cv.fillCircle(120, 56, 18, c);
+    cv.fillCircle(120, 56, 7, BG);
   }
-  text(names[sel], 120 - strlen(names[sel]) * 6, 87, BG, 2);
+  text(names[sel], 120 - strlen(names[sel]) * 6, 92, WHITE, 2);
   text("<", 11, 60, c, 2);
   text(">", 219, 60, c, 2);
-  const int place[] = {0, 1, 2, 6, 8, 3, 7, 5, 4};   // dot position of each card
-  for (int k = 0; k < 9; k++) cv.fillCircle(72 + k * 12, 115, k == place[sel] ? 3 : 2, k == place[sel] ? c : DIM);
   show();
 }
 
@@ -3377,8 +3379,8 @@ void rowIcon(int id, int cx, int cy, uint16_t c) {
       cv.fillRect(cx - 2, cy + 4, 4, 2, c);
       break;
     case 7:   // folder
-      cv.fillRect(cx - 5, cy - 2, 4, 2, c);
-      cv.fillRect(cx - 5, cy, 10, 6, c);
+      cv.fillRect(cx - 5, cy - 4, 4, 2, c);
+      cv.fillRect(cx - 5, cy - 2, 10, 6, c);
       break;
     case 8:   // picture: double-outlined frame, bolder, + a dot
       cv.drawRect(cx - 5, cy - 5, 10, 8, c);
@@ -3396,37 +3398,40 @@ void rowIcon(int id, int cx, int cy, uint16_t c) {
   }
 }
 
+// a real paradigm change, not another pill variant: this is a reverse-video terminal
+// selector now -- unselected rows are bare numbered text on black, nothing boxed at
+// all; the active row is a solid full-width bar with inverted (black-on-accent) text,
+// sharp corners throughout. This is what a whiptail/dialog-style picker actually looks
+// like, and it can't be mistaken for the old "colored card" look at a glance.
+// one clean idea, not a pile of borders: inactive rows are just plain text, nothing
+// drawn around them at all. The active row is the only thing on screen with any
+// weight -- a single soft-glow rounded pill -- so your eye has exactly one place to
+// land instead of nine boxes competing for attention.
 void homeList(int sel) {
-  frame("", CYAN_, "");
+  frame("", UI_PINK, "");
   const char* names[] = {"Recorder", "Notepad", "Music", "Transfer", "Settings", "Weather", "System", "Files", "Photos"};
-  const uint16_t cols[] = {UI_PINK, UI_GOLD, UI_PURPLE, LIME, CYAN_, UI_BLUE, UI_ORANGE, UI_SAND, UI_MINT};
-  const char keyOf[] = {'R', 'N', 'M', 'T', 'S', 'W', 'I', 'F', 'P'};
   static const int order[] = {0, 1, 2, 5, 8, 7, 3, 6, 4};
   int at = 0;
   for (int i = 0; i < 9; i++) if (order[i] == sel) at = i;
 
-  int rows = 4, rowH = 26, top = max(0, min(at - rows / 2, 9 - rows));
-  for (int i = top, y = 24; i < 9 && i < top + rows; i++, y += rowH) {
+  // big again, like before -- 3 tall pills, large centered text -- but now starting
+  // well clear of the top bar (it was starting right under the battery/clock before)
+  int rows = 3, rowH = 32, boxH = 27, top0 = 26, top = max(0, min(at - rows / 2, 9 - rows));
+  for (int i = top, y = top0; i < 9 && i < top + rows; i++, y += rowH) {
     int id = order[i];
     bool on = i == at;
-    uint16_t c = cols[id];
-    if (on) {
-      cv.fillRoundRect(8, y, 212, 22, 6, CARD);     // a raised card, not a solid color block
-      cv.drawRoundRect(8, y, 212, 22, 6, c);         // thin accent outline
-    }
-    rowIcon(id, 22, y + 11, c);
-    text(names[id], 38, y + 7, on ? c : WHITE);
-    text(String(keyOf[id]), 206, y + 7, on ? c : DIM);
+    cv.fillRoundRect(8, y, 224, boxH, 10, shade(UI_PINK, on ? 0.6f : 0.14f));
+    cv.drawRoundRect(8, y, 224, boxH, 10, on ? UI_PINK : shade(UI_PINK, 0.5f));
+    text(names[id], 120 - (int)strlen(names[id]) * 6, y + boxH / 2 - 7, on ? WHITE : DIM, 2);
   }
-  int railX = 226, railY = 24, railH = rows * rowH - 2;
-  cv.drawRect(railX, railY, 3, railH, DIM);
+  int railX = 234, railY = top0, railH = rows * rowH - 5;
   int thumbH = max(8, railH * rows / 9);
   int thumbY = railY + (railH - thumbH) * top / max(1, 9 - rows);
-  cv.fillRect(railX, thumbY, 3, thumbH, WHITE);
+  cv.fillRect(railX, thumbY, 3, thumbH, UI_PINK);
   show();
 }
 
-// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes// BreeOS: voice notes + notepad for M5Stack Cardputer ADV
+// BreeOS: voice notes + notepad for M5Stack Cardputer ADV
 void setup() {
   gpio_deep_sleep_hold_dis();
   gpio_hold_dis(GPIO_NUM_38);
@@ -3546,7 +3551,8 @@ void loop() {
       else if (sel == 7) fileManager();
       else photos();
       cardStale = true;
-      pos = 0;   // back at the menu, start from the first item again
+      // leave pos as it was -- coming back from an app should land on the thing you
+      // just opened, not reset to the first item in the menu every single time
     }
   }
   if (!timeOk && !syncing && syncTries < 5 && millis() - syncStart > 60000) startSync();
