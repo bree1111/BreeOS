@@ -100,7 +100,7 @@ BreeOS uses the following folders:
 - Wi-Fi credentials can be configured in Settings. Wi-Fi is needed for clock synchronization, weather, and File Transfer.
 - Music continues playing while navigating other screens. Press `` ` `` in the music player to return without stopping playback.
 - The processor automatically slows down when the display is off and nothing is happening.
-- Deep sleep starts after 10 minutes of inactivity by default. This can be changed under **Settings → Deep sleep**, with options for never, 5, 10, or 30 minutes.
+- Sleep mode starts after 10 minutes of inactivity by default. This can be changed under **Settings → sleep after**, with options for never, 5, 10, or 30 minutes.
 - Only the **G0 button** wakes the device from sleep. The keyboard does not wake it.
 - Waking from sleep restarts BreeOS at the home screen. The clock remains blank until Wi-Fi synchronizes the time.
 - BreeOS stays awake while music is playing, a voice memo is being recorded or played, or File Transfer is open.
