@@ -85,6 +85,10 @@ bool batPct = false;   // number beside the battery icon
 bool arcMenu = false;   // false: classic one-card menu, true: the list-with-recents experiment
 int napMin = 10;       // minutes idle before deep sleep, 0 = never
 const int SLEEPS[] = {0, 30, 60, 120, 300};
+// finer steps near the dim end, coarser near full brightness -- a flat step size either
+// jumps too far near "off" or takes forever to reach 255
+const int BRI_LEVELS[] = {10, 15, 20, 30, 45, 65, 90, 120, 160, 205, 255};
+const int N_BRI = sizeof(BRI_LEVELS) / sizeof(BRI_LEVELS[0]);
 const char* ZONES[] = {"PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0", "EST5EDT,M3.2.0,M11.1.0", "UTC0"};
 const char* ZNAMES[] = {"Pacific", "Mountain", "Central", "Eastern", "UTC"};
 volatile bool timeOk = false;
@@ -1670,7 +1674,12 @@ void settings() {
       }
       if (k.up) sel = (sel + 13) % 14;
       if (k.down) sel = (sel + 1) % 14;
-      if (d && sel == 0) M5Cardputer.Display.setBrightness(bright = constrain(bright + d * 25, 30, 255));
+      if (d && sel == 0) {
+        int i = 0;
+        while (i < N_BRI - 1 && BRI_LEVELS[i] < bright) i++;
+        i = constrain(i + d, 0, N_BRI - 1);
+        M5Cardputer.Display.setBrightness(bright = BRI_LEVELS[i]);
+      }
       if (d && sel == 1) {
         int i = 0;
         while (i < 4 && SLEEPS[i] != sleepSec) i++;
@@ -2560,7 +2569,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.55"
+#define BREE_VERSION "2.4.59"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
