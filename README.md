@@ -67,7 +67,7 @@ pio run
 | Home screen | `Enter`, `,` or `/` opens the menu. `i` help, `r` updates weather. |
 | Sprout (home) | `h` pet, `f` feed, `j` jump, `c` chat. |
 | Music (home) | `p` opens player or restarts last song, `Space` pause, `x` stop, `;` `.` volume. |
-| Menu | `,` `/` move, `Enter` opens, `` ` `` returns home. (List style also accepts `;` `.`.) |
+| Menu | `,` `/` move, `Enter` opens, `` ` `` returns home. (List style also accepts `;` `.` to move, and a letter key jumps straight to and opens that app: `r` Recorder, `n` Notepad, `m` Music, `t` Transfer, `s` Settings, `w` Weather, `i` System, `f` Files, `p` Photos.) |
 | Lists | `;` `.` move, `Enter` opens, `` ` `` goes back. |
 | Voice memos | `r` rename, `Del` delete. `Space` pauses, `Enter` saves a recording. |
 | Memo playback | `Space` pause, `,` `/` skip, `;` `.` volume, `` ` `` stop. |
