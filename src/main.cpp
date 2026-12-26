@@ -100,16 +100,26 @@ String stamp(const char* fmt, time_t t = 0) {
 
 // music runs in the background; these are used all over
 volatile bool mActive = false, mPaused = false;
-bool mWasActive = false;
 void musicStop();
 void wifiOff();       // quick teardown: disconnects and turns the radio off, nothing more
 void wifiOffDeep();   // same, but also fully releases the driver's internal buffers (see definition) -- slower to reconnect after
 void musicPoll();
 
-// The library leaves the audio chip powered on the Cardputer ADV, which can hum in
-// headphones after recording. Shut the chip down whenever nothing is playing.
+// Powering the codec down between every recording/playback (the old behaviour) stops the
+// post-use hum, but the power-down/power-up cycle itself makes an audible click. EMBER --
+// another firmware for this same board -- never shuts the codec down at all: it brings the
+// speaker up once in setup() and leaves it running for the whole session, trading the hum
+// for a one-time startup pop instead of a click on every stop/start. This now does the same:
+// the speaker is brought up once (ensureSpeaker(), below) and left alone. audioOff() is kept
+// only for a deliberate full power-down -- going to sleep -- not for routine teardown.
+bool speakerOn = false;
+void ensureSpeaker() {
+  if (speakerOn) return;
+  M5Cardputer.Speaker.begin();
+  speakerOn = true;
+}
 void audioOff() {
-  mWasActive = false;
+  speakerOn = false;
   M5Cardputer.Speaker.end();
   auto reg = [](uint8_t r, uint8_t v) { M5.In_I2C.writeRegister8(0x18, r, v, 100000); };
   reg(0x32, 0x00);   // mute
@@ -264,7 +274,7 @@ void napUntilG0() {
   M5Cardputer.Display.wakeup();
   M5Cardputer.Display.setBrightness(bright);
   if (mActive) {   // a paused song needs the speaker back
-    M5Cardputer.Speaker.begin();
+    ensureSpeaker();
     M5Cardputer.Speaker.setVolume(volume);
   }
 }
@@ -556,6 +566,11 @@ void record() {
   if (n > 0) f.write(d, n);
   shine_close(enc);
   f.close();
+  // Unlike playback, leaving the codec powered after a recording hums loudly -- recording
+  // drives the mic input through the same chip, and whatever that leaves charged doesn't
+  // settle on its own the way it does after the speaker side is just left idle. So this one
+  // spot keeps the full power-down EMBER-style never needed in the first place: it's a
+  // recorder, not a player.
   audioOff();
   toast(bad ? "SD write failed" : batCrit ? "Low battery: memo saved" : "Memo saved", bad ? UI_PINK : LIME);
 }
@@ -630,7 +645,7 @@ void drawTape(const String& title, float progress, int sec, int total, bool paus
 
 void play(const Item& it) {
   musicStop();
-  M5Cardputer.Speaker.begin();
+  ensureSpeaker();
   M5Cardputer.Speaker.setVolume(volume);
   auto* src = new AudioFileSourceSD(it.path.c_str());
   auto* out = new Out();
@@ -669,7 +684,6 @@ void play(const Item& it) {
     M5Cardputer.Speaker.stop();
     prefs.putInt("vol", volume);
   } else toast("Can't play that file", UI_PINK);
-  audioOff();
   delete mp3; delete out; delete src;
 }
 
@@ -2069,7 +2083,6 @@ void musicStop() {
     musicSend(M_STOP);
     while (!mAck) delay(5);
   }
-  if (mWasActive) audioOff();   // skip the teardown (and its click) if the chip was already off
 }
 void musicPlay(const std::vector<String>& list, int first) {
   weatherPausedMusic = false;    // a real new play cancels any weather-pause bookkeeping
@@ -2087,9 +2100,8 @@ void musicPlay(const std::vector<String>& list, int first) {
   mList = list;                  // safe: the task is idle
   mOrder = makeOrder(list.size(), first, mPos);
   mPaused = false;
-  M5Cardputer.Speaker.begin();   // from this task, so the I2C bus isn't shared
+  ensureSpeaker();   // from this task, so the I2C bus isn't shared
   M5Cardputer.Speaker.setVolume(volume);
-  mWasActive = true;
   mAck = false;
   musicSend(M_START);
   while (!mAck) delay(5);
@@ -2112,9 +2124,8 @@ void resumeMusicAfterWeather() {
   weatherPausedMusic = false;
   mPaused = false;
   mOpenAt = weatherResumePos;
-  M5Cardputer.Speaker.begin();
+  ensureSpeaker();
   M5Cardputer.Speaker.setVolume(volume);
-  mWasActive = true;
   musicResuming = true;
   musicResumeAt = millis();
   musicSend(M_START);
@@ -2125,7 +2136,7 @@ void musicPoll() {
   if (mActive) {
     String p = nowPath();
     if (p != remembered) { remembered = p; prefs.putString("lastp", p); }
-  } else if (mWasActive && !M5Cardputer.Speaker.isPlaying()) audioOff();
+  }
 }
 void nowPlaying() {
   uint32_t drawn = 0;
@@ -2549,7 +2560,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.48"
+#define BREE_VERSION "2.4.55"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
