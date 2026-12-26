@@ -98,7 +98,8 @@ String stamp(const char* fmt, time_t t = 0) {
 volatile bool mActive = false, mPaused = false;
 bool mWasActive = false;
 void musicStop();
-void wifiOff();   // disconnects and fully releases the Wi-Fi driver's internal buffers (see definition)
+void wifiOff();       // quick teardown: disconnects and turns the radio off, nothing more
+void wifiOffDeep();   // same, but also fully releases the driver's internal buffers (see definition) -- slower to reconnect after
 void musicPoll();
 
 // The library leaves the audio chip powered on the Cardputer ADV, which can hum in
@@ -474,7 +475,7 @@ void record() {
   c.mpeg.bitr = 64;
   // The encoder needs about 90 KB in one piece, so free what we can first
   musicStop();
-  wifiOff();
+  wifiOffDeep();
   syncing = false;
   struct SmallScreen {   // puts the full-colour screen buffer back on the way out
     bool on = false;
@@ -844,12 +845,18 @@ void library(bool notes) {
 WebServer server(80);
 String pin;
 
+void wifiOff() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+}
 // A normal WiFi.mode(WIFI_OFF) stops the radio but leaves the driver's internal RX/TX
 // buffer pools allocated, which fragments the heap over repeated connect cycles -- on a
 // chip with no PSRAM that eventually starves something else (like the recorder's encoder,
-// which needs ~90KB in one contiguous block). esp_wifi_deinit() actually releases them;
-// the next connectWifi() call re-inits the driver from scratch, same as a cold boot would.
-void wifiOff() {
+// which needs ~90KB in one contiguous block). esp_wifi_deinit() actually releases them, at
+// the cost of a slower reconnect next time (the driver has to fully re-init from scratch,
+// same as a cold boot would) -- so this is only worth it right before something that
+// needs a big contiguous block, not for routine Wi-Fi use like a weather refresh or clock sync.
+void wifiOffDeep() {
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   esp_wifi_deinit();
@@ -875,6 +882,67 @@ bool connectWifi() {
   configTzTime(ZONES[zone], "pool.ntp.org");
   for (int i = 0; i < 50 && !clockSet(); i++) delay(100);
   return true;
+}
+int wifiBars(int rssi) {
+  if (rssi >= -55) return 4;
+  if (rssi >= -67) return 3;
+  if (rssi >= -78) return 2;
+  return 1;
+}
+// Scans for nearby Wi-Fi networks and lets you pick one instead of typing the name blind.
+// Falls back to the old manual-entry prompt if the scan comes back empty, or if you ask for it.
+void wifiPick() {
+  struct Net { String ssid; int rssi; bool open; };
+  std::vector<Net> nets;
+  toast("Scanning for Wi-Fi...", UI_BLUE);
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks();
+  for (int i = 0; i < n; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length()) continue;
+    bool dup = false;
+    for (auto& e : nets) if (e.ssid == s) { dup = true; if (WiFi.RSSI(i) > e.rssi) e.rssi = WiFi.RSSI(i); break; }
+    if (!dup) nets.push_back({s, WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN});
+  }
+  WiFi.scanDelete();   // free the scan results before anything else touches the heap
+  // a full driver reset here, not just a radio-off -- scanning and then connecting shortly
+  // after, without resetting in between, is what was making the real connect drag afterward
+  wifiOffDeep();
+  std::sort(nets.begin(), nets.end(), [](const Net& a, const Net& b) { return a.rssi > b.rssi; });
+  if (nets.empty()) { prompt("Wi-Fi name", ssid, 32); return; }
+  int sel = 0;
+  bool redraw = true;
+  while (true) {
+    if (redraw) {
+      redraw = false;
+      frame("Pick a network", UI_BLUE, "Enter select  m manual  ` cancel");
+      int rows = 5, rowH = 18;
+      int top = max(0, min(sel - rows / 2, (int)nets.size() - rows));
+      for (int i = top; i < (int)nets.size() && i < top + rows; i++) {
+        int y = 24 + (i - top) * rowH;
+        bool on = i == sel;
+        if (on) cv.fillRoundRect(8, y, 224, 16, 5, UI_BLUE);
+        text(nets[i].ssid.substring(0, 19), 14, y + 4, on ? BG : WHITE);
+        int bars = wifiBars(nets[i].rssi);
+        for (int b = 0; b < 4; b++)
+          if (b < bars) cv.fillRect(186 + b * 6, y + 14 - (3 + b * 3), 4, 3 + b * 3, on ? BG : UI_MINT);
+        if (!nets[i].open) {
+          cv.drawRoundRect(214, y + 2, 5, 4, 2, on ? BG : UI_GOLD);
+          cv.fillRoundRect(213, y + 5, 7, 6, 1, on ? BG : UI_GOLD);
+        }
+      }
+      show();
+    }
+    for (auto& k : readKeys(false)) {
+      redraw = true;
+      if (k.esc) return;
+      if (k.up) sel = (sel + (int)nets.size() - 1) % (int)nets.size();
+      if (k.down) sel = (sel + 1) % (int)nets.size();
+      if (k.c == 'm') { prompt("Wi-Fi name", ssid, 32); return; }
+      if (k.enter) { ssid = nets[sel].ssid; return; }
+    }
+    delay(10);
+  }
 }
 bool allowed() {
   if (server.authenticate("bree", pin.c_str())) return true;
@@ -1609,8 +1677,13 @@ void settings() {
         delay(200);
         ESP.restart();
       }
-      if (k.enter && sel == 10) prompt("Wi-Fi name", ssid, 32);
-      if (k.enter && sel == 11) prompt("Wi-Fi password", wpass, 63);
+      // Trying to connect right after picking the network (before a password is even
+      // typed) was the bug in 2.4.36: it tied up the radio for a full attempt with a
+      // stale/missing password, so the real attempt -- after the password was actually
+      // entered -- got silently dropped by startSync()'s "already busy" guard. Only kick
+      // a connection off once the password step itself is finished, never before.
+      if (k.enter && sel == 10) wifiPick();
+      if (k.enter && sel == 11) { if (prompt("Wi-Fi password", wpass, 63) && !timeOk && ssid.length()) { syncTries = 0; startSync(); } }
       if (k.enter && sel == 12 && connectWifi()) {
         toast(clockSet() ? "Clock set" : "No time received", clockSet() ? LIME : UI_PINK);
         wifiOff();
@@ -2470,7 +2543,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.32"
+#define BREE_VERSION "2.4.37"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
