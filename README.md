@@ -29,7 +29,7 @@ BreeOS brings together voice recording, music playback, note-taking, photo viewi
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi.
 - ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, themes, time zone, clock format, sleep behavior and more.
 - 🔋 **CPU Power Saving** — Automatically reduce processor speed when the display is off and the device is otherwise idle.
-- 🌙 **Deep Sleep** — Automatically enter sleep state after a configurable period of inactivity to conserve battery power. Choose never, 5, 10, or 30 minutes in Settings.
+- 🌙 **Sleep Mode** — Automatically enter sleep state after a configurable period of inactivity to conserve battery power. Choose never, 5, 10, or 30 minutes in Settings. Press GO Btn to wake it.
 - 🔇 **Audio Power Management** — Shut down the audio chip after recording and when nothing is playing to help eliminate unwanted headphone humming.
 
 ## Installation
