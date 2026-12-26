@@ -60,21 +60,20 @@ Build the firmware:
 ```bash
 pio run
 ```
-
 ## Controls
 
 | Where | Keys |
 |---|---|
-| Home screen | `Enter`, `,` or `/` opens the menu. `r` updates weather. |
+| Home screen | `Enter`, `,` or `/` opens the menu. `i` help, `r` updates weather. |
 | Sprout (home) | `h` pet, `f` feed, `j` jump, `c` chat. |
 | Music (home) | `p` opens player or restarts last song, `Space` pause, `x` stop, `;` `.` volume. |
-| Menu | `,` `/` move, `Enter` opens, `` ` `` returns home. |
+| Menu | `,` `/` move, `Enter` opens, `` ` `` returns home. (List style also accepts `;` `.`.) |
 | Lists | `;` `.` move, `Enter` opens, `` ` `` goes back. |
 | Voice memos | `r` rename, `Del` delete. `Space` pauses, `Enter` saves a recording. |
 | Memo playback | `Space` pause, `,` `/` skip, `;` `.` volume, `` ` `` stop. |
-| Notes | `` ` `` saves, `Tab` adds date and time, `Fn` + `,` `/` moves the cursor. |
-| Music player | `Space` pause, `,` `/` track, `[` `]` seek (MP3, WAV), `s` shuffle, `x` stop, `` ` `` back (keeps playing). |
-| Photos | `,` `/` previous and next, `Space` hides the caption. |
+| Notes | `` ` `` saves, `Tab` adds date and time, `Fn` + arrows moves the cursor. |
+| Music player | `Space` pause, `,` `/` track, `[` `]` seek (MP3, WAV), `s` shuffle, `r` repeat mode, `f` favorite, `x` stop, `` ` `` back (keeps playing). |
+| Photos | `,` `/` previous and next, `Space` hides the caption, `z` zoom, `Del` delete. |
 | Files | `m` menu, `r` rename, `n` new folder, `i` info, `Del` delete. |
 | Weather | `,` `/` pages, `Tab` location, `u` units, `r` reload. |
 | G0 button | Wake up from sleep. Click for a screenshot. Hold on the home or menu screen to rotate the display. |
