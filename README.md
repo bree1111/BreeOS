@@ -11,11 +11,11 @@ BreeOS brings together voice recording, music playback, note-taking, photo viewi
 - 🎙️ **Voice Recording** — Record voice memos with MP3 encoding.
 - 🎵 **Music Player** — Browse your MicroSD music library and play MP3, FLAC, WAV, and AAC audio files.
 - 🔀 **Shuffle Playback** — Randomize your listening queue.
-- 🎧 **Playback Controls** — Pause, resume, skip tracks, seek through supported formats, and adjust volume.
-- 🎶 **Background Music** — Keep music playing while navigating other BreeOS screens. The home screen displays current playback information, including the playing, paused, or last played track.
+- 🎧 **Playback Controls** — Pause, resume, skip tracks, seek through supported formats, adjust volume and add favorites.
+- 🎶 **Background Music** — Keep music playing while navigating other BreeOS screens. The home screen displays current playback information, including the song playing or paused.
 - 📂 **Music Library** — Browse music folders and subfolders, or play tracks directly from the file manager.
-- 📝 **Built-in Notepad** — Write and save text notes automatically, with date and time insertion.
-- 🏠 **Home Screen** — A personalized dashboard featuring a large clock, date, weather, battery level, available storage, and a greeting.
+- 📝 **Built-in Notepad** — Write and save text notes automatically, with date and time insertion. Auto-saving features when battery is running low.
+- 🏠 **Home Screen** — A personalized dashboard featuring a large clock, date, weather, battery level, available storage, song (playing or paused) and a greeting.
 - 🌱 **Sprout** — A little green companion who blinks, sleeps at night, carries an umbrella in the rain, and reacts when the battery is low. Sprout also wears headphones and dances while music plays.
 - ❤️ **Sprout Interactions** — Pet Sprout, feed it cookies, make it jump, and chat with it. Pet it 25 times to discover a surprise.
 - 📁 **File Manager** — Browse and manage the MicroSD card. Open, rename, copy, cut, paste, delete, and create folders, view file information, and check storage usage.
@@ -27,9 +27,9 @@ BreeOS brings together voice recording, music playback, note-taking, photo viewi
 - ⌨️ **System Commands** — Access system information, memory, battery, storage, network details, and other utilities through a built-in command interface.
 - 📡 **Wireless File Transfer** — Upload and download files through a web browser over Wi-Fi.
 - 🕒 **System Clock** — Automatic time synchronization over Wi-Fi.
-- ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, accent colors, time zone, clock format, and deep sleep behavior.
+- ⚙️ **System Settings** — Customize display brightness, screen timeout, audio volume, microphone gain, themes, time zone, clock format, sleep behavior and more.
 - 🔋 **CPU Power Saving** — Automatically reduce processor speed when the display is off and the device is otherwise idle.
-- 🌙 **Deep Sleep** — Automatically enter deep sleep after a configurable period of inactivity to conserve battery power. Choose never, 5, 10, or 30 minutes in Settings.
+- 🌙 **Deep Sleep** — Automatically enter sleep state after a configurable period of inactivity to conserve battery power. Choose never, 5, 10, or 30 minutes in Settings.
 - 🔇 **Audio Power Management** — Shut down the audio chip after recording and when nothing is playing to help eliminate unwanted headphone humming.
 
 ## Installation
@@ -38,11 +38,11 @@ BreeOS is currently in beta. Precompiled firmware binaries are available under [
 
 ### Install with M5Launcher
 
-1. Download `BreeOS.bin`.
-2. Copy `BreeOS.bin` to a FAT32-formatted MicroSD card.
+1. Download `BreeOS-vx.x.x-Launcher.bin`.
+2. Copy `BreeOS-vx.x.x-Launcher.bin` to a FAT32-formatted MicroSD card.
 3. Insert the card into your Cardputer ADV.
 4. Open **SD** in M5Launcher.
-5. Select `BreeOS.bin` and choose **Install**.
+5. Select `BreeOS-vx.x.x-Launcher.bin` and choose **Install**.
 
 ## Building from Source
 
@@ -77,7 +77,7 @@ pio run
 | Photos | `,` `/` previous and next, `Space` hides the caption. |
 | Files | `m` menu, `r` rename, `n` new folder, `i` info, `Del` delete. |
 | Weather | `,` `/` pages, `Tab` location, `u` units, `r` reload. |
-| G0 button | Click for a screenshot. Hold on the home or menu screen to rotate the display. |
+| G0 button | Wake up from sleep. Click for a screenshot. Hold on the home or menu screen to rotate the display. |
 
 ## MicroSD Card Structure
 
