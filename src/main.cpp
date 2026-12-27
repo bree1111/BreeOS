@@ -368,7 +368,10 @@ void batteryIcon(uint16_t accent) {
   cv.drawRoundRect(202, 8, 24, 9, 2, batLow ? red : (uint16_t)WHITE);
   cv.fillRect(226, 10, 2, 5, batLow ? red : (uint16_t)WHITE);
   int segs = bat > 66 ? 3 : bat > 33 ? 2 : bat > 5 ? 1 : 0;
-  for (int k = 0; k < 3; k++) cv.fillRect(205 + k * 7, 10, 5, 5, k < segs ? lit : DIM);
+  // unlit segments are a dark shade of the lit color itself (not the theme's DIM slot,
+  // which isn't guaranteed to read as dark against every accent) so spent vs. remaining
+  // always has real contrast whatever theme is active
+  for (int k = 0; k < 3; k++) cv.fillRect(205 + k * 7, 10, 5, 5, k < segs ? lit : shade(lit, 0.12f));
 }
 void frame(const String& title, uint16_t accent, const char* hint) {
   cv.fillSprite(BG);
@@ -2602,7 +2605,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.95"
+#define BREE_VERSION "2.4.96"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
