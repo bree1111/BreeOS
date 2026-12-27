@@ -82,7 +82,11 @@ int bright = 30, sleepSec = 60, gain = 4, accent = 0, zone = 0;
 String ssid, wpass;
 bool h12 = false;
 bool batPct = false;   // number beside the battery icon
-bool arcMenu = false;   // false: classic one-card menu, true: the list-with-recents experiment
+bool arcMenu = true;   // false: classic one-card menu, true: the list-with-recents menu (default)
+// which animation plays in the clock corner before Wi-Fi/weather are set up
+const char* IDLE_SCENES[] = {"Garden", "Constellation", "Solar System", "Fireflies", "Bubbles"};
+const int IDLE_SCENE_COUNT = sizeof(IDLE_SCENES) / sizeof(IDLE_SCENES[0]);
+int idleSceneSel = 1;   // Constellation by default
 int napMin = 10;       // minutes idle before deep sleep, 0 = never
 const int SLEEPS[] = {0, 30, 60, 120, 300};
 // finer steps near the dim end, coarser near full brightness -- a flat step size either
@@ -109,13 +113,11 @@ void wifiOff();       // quick teardown: disconnects and turns the radio off, no
 void wifiOffDeep();   // same, but also fully releases the driver's internal buffers (see definition) -- slower to reconnect after
 void musicPoll();
 
-// Powering the codec down between every recording/playback (the old behaviour) stops the
-// post-use hum, but the power-down/power-up cycle itself makes an audible click. EMBER --
-// another firmware for this same board -- never shuts the codec down at all: it brings the
-// speaker up once in setup() and leaves it running for the whole session, trading the hum
-// for a one-time startup pop instead of a click on every stop/start. This now does the same:
-// the speaker is brought up once (ensureSpeaker(), below) and left alone. audioOff() is kept
-// only for a deliberate full power-down -- going to sleep -- not for routine teardown.
+// Constant clicking on every single play/stop is worse than an occasional hum -- so the
+// codec is brought up once (ensureSpeaker(), below) and left running for the whole session,
+// same as EMBER (another firmware for this board) does. audioOff() is kept only for the one
+// spot that genuinely needs a full power-down: after a recording, which hums loudly and
+// permanently if the codec is left powered. Everywhere else, leaving it on is the right call.
 bool speakerOn = false;
 void ensureSpeaker() {
   if (speakerOn) return;
@@ -247,6 +249,7 @@ void saveSettings() {
   prefs.putBool("h12", h12); prefs.putBool("batpct", batPct); prefs.putInt("nap", napMin);
   prefs.putString("ssid", ssid); prefs.putString("wpass", wpass);
   prefs.putBool("arcmenu", arcMenu);
+  prefs.putInt("idlescene", idleSceneSel);
 }
 bool keysReset = false;   // tells readKeys to forget which keys were down
 // The keyboard chip queues key presses while we're busy: read them all and drop them.
@@ -570,30 +573,45 @@ void record() {
   if (n > 0) f.write(d, n);
   shine_close(enc);
   f.close();
-  // Unlike playback, leaving the codec powered after a recording hums loudly -- recording
-  // drives the mic input through the same chip, and whatever that leaves charged doesn't
-  // settle on its own the way it does after the speaker side is just left idle. So this one
-  // spot keeps the full power-down EMBER-style never needed in the first place: it's a
-  // recorder, not a player.
+  // recording is the one case that still needs the full teardown (see note above audioOff())
   audioOff();
+  // bring the speaker straight back up so the next play/music press doesn't have to begin()
+  // the codec cold and click a second time, later, on its own
+  ensureSpeaker();
+  M5Cardputer.Speaker.setVolume(volume);
   toast(bad ? "SD write failed" : batCrit ? "Low battery: memo saved" : "Memo saved", bad ? UI_PINK : LIME);
 }
 
 // ---------- play ----------
+// the current playback peak level, written by the music task (Out::flush(), below) and
+// read by the UI task for the corner visualizer -- same cross-core sharing style already
+// used for mActive/mPaused elsewhere in this file. Deliberately just the one live number,
+// not a rolling history: a history buffer drawn across several cells scrolls new data in
+// at one edge, which reads as laggy. Every cell reacting to the same current number (each
+// with its own smoothing, see sceneVisualizer() below) feels instant instead.
+volatile uint8_t curLevel = 0;
+const int VIS_BARS = 12;
 class Out : public AudioOutput {
   int16_t buf[3][1536];
-  int n = 0, i = 0;
+  int n = 0, i = 0, peak = 0;
  public:
   bool begin() override { n = 0; return true; }
   bool ConsumeSample(int16_t s[2]) override {
     if (n >= 1536) { flush(); return false; }   // the decoder offers this sample again
     int16_t c[2] = {s[0], s[1]};
     MakeSampleStereo16(c);
-    buf[i][n++] = ((int32_t)c[0] + c[1]) / 2;
+    int16_t m = ((int32_t)c[0] + c[1]) / 2;
+    buf[i][n++] = m;
+    peak = max(peak, abs((int)m));
     return true;
   }
   void flush() override {
     if (n) M5Cardputer.Speaker.playRaw(buf[i], n, hertz, false, 1, 0);
+    // decoded music swings much closer to full digital scale than mic input does, so the
+    // recorder's /300 divisor was pinning this near max almost constantly -- scaled way down
+    // so the full 0-46 range actually gets used and quiet/loud passages read as different
+    curLevel = constrain(peak / 700, 0, 46);
+    peak = 0;
     i = (i + 1) % 3;
     n = 0;
   }
@@ -649,6 +667,9 @@ void drawTape(const String& title, float progress, int sec, int total, bool paus
 
 void play(const Item& it) {
   musicStop();
+  // same heap fight as musicPlay() -- boot/wake sync holding Wi-Fi up can starve the decoder
+  // on this no-PSRAM board, so give playback the memory back the moment it's actually wanted
+  if (syncing) { wifiOff(); syncing = false; }
   ensureSpeaker();
   M5Cardputer.Speaker.setVolume(volume);
   auto* src = new AudioFileSourceSD(it.path.c_str());
@@ -1653,6 +1674,7 @@ void settings() {
       String("Clock        ") + (h12 ? "12h" : "24h"),
       String("Battery %    ") + (batPct ? "On" : "Off"),
       String("Menu style   ") + (arcMenu ? "List" : "Classic"),
+      String("Idle scene   ") + IDLE_SCENES[idleSceneSel],
       "Wi-Fi name   " + ssid.substring(0, 20),
       "Wi-Fi pass   " + String(wpass.length() ? "******" : ""),
       "Sync clock now",
@@ -1672,8 +1694,8 @@ void settings() {
         tzset();
         return;
       }
-      if (k.up) sel = (sel + 13) % 14;
-      if (k.down) sel = (sel + 1) % 14;
+      if (k.up) sel = (sel + 14) % 15;
+      if (k.down) sel = (sel + 1) % 15;
       if (d && sel == 0) {
         int i = 0;
         while (i < N_BRI - 1 && BRI_LEVELS[i] < bright) i++;
@@ -1698,11 +1720,16 @@ void settings() {
       if (d && sel == 7) h12 = !h12;
       if (d && sel == 8) batPct = !batPct;
       if (d && sel == 9) arcMenu = !arcMenu;
-      if (k.enter && sel == 13 && confirmDelete("Reset all settings?")) {
+      if (d && sel == 10) idleSceneSel = (idleSceneSel + d + IDLE_SCENE_COUNT) % IDLE_SCENE_COUNT;
+      if (k.enter && sel == 14 && confirmDelete("Reset all settings?")) {
         prefs.clear();
         WiFi.persistent(true);
         WiFi.mode(WIFI_STA);
         WiFi.disconnect(true, true);   // also erase the Wi-Fi system's saved copy
+        // the codec is powered the whole time BreeOS runs -- make sure it's cleanly off
+        // before the abrupt ESP.restart(), rather than reset mid-operation and hum until
+        // the new boot's setup() gets around to it
+        audioOff();
         delay(200);
         ESP.restart();
       }
@@ -1711,9 +1738,9 @@ void settings() {
       // stale/missing password, so the real attempt -- after the password was actually
       // entered -- got silently dropped by startSync()'s "already busy" guard. Only kick
       // a connection off once the password step itself is finished, never before.
-      if (k.enter && sel == 10) wifiPick();
-      if (k.enter && sel == 11) { if (prompt("Wi-Fi password", wpass, 63) && !timeOk && ssid.length()) { syncTries = 0; startSync(); } }
-      if (k.enter && sel == 12 && connectWifi()) {
+      if (k.enter && sel == 11) wifiPick();
+      if (k.enter && sel == 12) { if (prompt("Wi-Fi password", wpass, 63) && !timeOk && ssid.length()) { syncTries = 0; startSync(); } }
+      if (k.enter && sel == 13 && connectWifi()) {
         toast(clockSet() ? "Clock set" : "No time received", clockSet() ? LIME : UI_PINK);
         wifiOff();
       }
@@ -2095,6 +2122,12 @@ void musicStop() {
 }
 void musicPlay(const std::vector<String>& list, int first) {
   weatherPausedMusic = false;    // a real new play cancels any weather-pause bookkeeping
+  // The boot/wake clock sync holds Wi-Fi connected in the background, and on a board with no
+  // PSRAM its buffers can leave too little contiguous heap for the MP3 decoder to start --
+  // the track opens, fails within the first frame or two, and mActive drops right back to
+  // false, which looks like a flash of the player before it bails back to the dashboard. Music
+  // wins that fight: free Wi-Fi's memory the moment something actually wants to play.
+  if (syncing) { wifiOff(); syncing = false; }
   if (mActive) {   // already playing -- hot-swap to the new queue, same as skipping a track, so the
                     // codec never powers down and back up (that power-cycle is what clicks)
     mList = list;   // safe: the task is between decode steps, not touching these
@@ -2569,7 +2602,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.59"
+#define BREE_VERSION "2.4.93"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3218,48 +3251,305 @@ void sprout(int x, int y, bool asleep, bool worried, bool rain) {
     cv.drawFastVLine(x + 24, y - 6, 20, WHITE);
   }
 }
+// once Wi-Fi/weather are set up, the card echoes the sky -- falling rain or drifting snow
+// depending on what's actually happening outside, drawn behind everything else
+void weatherAmbient(int code, bool rain, bool snow) {
+  uint32_t t = millis();
+  if (rain) {
+    for (int k = 0; k < 7; k++) {
+      int dx = (k * 37) % 230;
+      int dy = (int)((t / 6 + k * 53) % 140);
+      cv.drawLine(dx, dy, dx - 3, dy + 8, shade(CYAN_, 0.5f));
+    }
+  } else if (snow) {
+    for (int k = 0; k < 9; k++) {
+      int dx = (k * 29 + (int)(sinf(t / 900.0f + k) * 8)) % 232;
+      int dy = (int)((t / 18 + k * 47) % 140);
+      cv.fillCircle(dx, dy, 1, shade(WHITE, 0.55f));
+    }
+  }
+}
+// before Wi-Fi/weather are set up: the clock corner cycles through a small gallery of
+// pixel-primitive animations instead of sitting on one fixed scene -- a handful of stars
+// drifting slowly through a quiet night sky -- soft motion, a gentle twinkle, and only
+// the faintest connecting lines, so it reads as calm company for Sprout rather than a
+// technical diagram. Confined to this corner, so it's never in the way once a clock
+// shows up. (All of the scenes below share that same confinement.)
+void sceneConstellation() {
+  const int cx = 95, cy = 30;
+  const int N = 7;
+  const float baseR[] = {55, 32, 66, 22, 46, 38, 60};
+  const float speeds[] = {0.12f, -0.17f, 0.09f, 0.22f, -0.14f, 0.19f, -0.1f};
+  const float phase[] = {0.0f, 1.1f, 2.3f, 3.4f, 4.5f, 5.3f, 0.6f};
+  float t = millis() / 1000.0f;
+  float xs[N], ys[N];
+  for (int k = 0; k < N; k++) {
+    float a = t * speeds[k] + phase[k];
+    float r = baseR[k] + 6.0f * sinf(t * 0.18f + k * 1.7f);   // the radius itself breathes slowly
+    xs[k] = cx + cosf(a) * r;
+    ys[k] = cy + sinf(a) * r * 0.32f;
+  }
+  // one faint line per star to its neighbor -- barely-there constellation lines, not a web
+  for (int k = 0; k < N; k++) {
+    int n = (k + 1) % N;
+    cv.drawLine(xs[k], ys[k], xs[n], ys[n], shade(CYAN_, 0.16f));
+  }
+  for (int k = 0; k < N; k++) {
+    float twinkle = 0.4f + 0.6f * (0.5f + 0.5f * sinf(t * (0.5f + 0.13f * k) + k * 2.1f));
+    uint16_t col = (k % 3 == 0) ? UI_GOLD : (k % 3 == 1) ? CYAN_ : UI_PINK;
+    int size = (k % 2 == 0) ? 2 : 1;   // a mix of near- and far-looking stars
+    cv.fillCircle((int)xs[k], (int)ys[k], size, shade(col, twinkle));
+  }
+}
+// a tiny sun with a few planets on clean, steady orbits -- more orderly and mechanical
+// than the constellation's drifting stars, a deliberate change of pace between scenes
+void sceneSolarSystem() {
+  const int cx = 95, cy = 30;
+  const int N = 4;
+  const float orbitRx[] = {16, 28, 42, 58};
+  const uint16_t cols[] = {CYAN_, UI_PINK, LIME, UI_PURPLE};
+  float t = millis() / 1000.0f;
+  for (int k = 0; k < N; k++) cv.drawEllipse(cx, cy, (int)orbitRx[k], (int)(orbitRx[k] * 0.34f), shade(DIM, 0.35f));
+  cv.fillCircle(cx, cy, 4, UI_GOLD);
+  const float speeds[] = {1.4f, 0.9f, 0.55f, 0.35f};
+  for (int k = 0; k < N; k++) {
+    float a = t * speeds[k];
+    int x = cx + (int)(cosf(a) * orbitRx[k]);
+    int y = cy + (int)(sinf(a) * orbitRx[k] * 0.34f);
+    cv.fillCircle(x, y, k == 2 ? 3 : 2, cols[k]);
+  }
+}
+// little glowing dots drifting around independently, each on its own slow wander
+void sceneFireflies() {
+  const int N = 9;
+  float t = millis() / 1000.0f;
+  for (int k = 0; k < N; k++) {
+    int x = 20 + (int)(150 * (0.5f + 0.5f * sinf(t * (0.1f + 0.02f * k) + k * 2.3f)));
+    int y = 8 + (int)(44 * (0.5f + 0.5f * sinf(t * (0.14f + 0.015f * k) + k * 4.1f)));
+    float glow = 0.35f + 0.65f * (0.5f + 0.5f * sinf(t * (0.6f + 0.08f * k) + k));
+    cv.fillCircle(x, y, 1, shade(UI_GOLD, glow));
+  }
+}
+// a quiet field of still stars, with one shooting star crossing the corner every few seconds
+// grass, a soft sun, swaying trees and a bush, a butterfly, drifting leaves, birds
+// crossing overhead, and animals wandering across every so often, alternating which way
+// they're headed -- the whole bare corner as one proper little outdoor scene, not a
+// rotating gallery.
+void sceneGarden() {
+  float t = millis() / 1000.0f;
+  // real green, pinned to actual RGB values -- LIME is a theme slot and isn't
+  // guaranteed to be green at all depending on the active theme, which is exactly
+  // why the grass and tree caps were showing up blue
+  const uint16_t leafGreen = rgb(70, 190, 95), leafDark = rgb(42, 145, 68);
+  // a soft sun tucked in the corner
+  cv.fillCircle(168, 12, 7, shade(UI_GOLD, 0.5f));
+  cv.fillCircle(168, 12, 4, shade(UI_GOLD, 0.85f));
+  // a solid ground line so the grass looks rooted, then blades standing up from it,
+  // swaying only at the tip -- not a scatter of floating diagonal lines
+  cv.fillRect(14, 54, 166, 2, leafDark);
+  for (int x = 14; x < 180; x += 5) {
+    float sway = sinf(t * 0.6f + x * 0.15f) * 1.3f;
+    cv.drawLine(x, 54, x + (int)sway, 49, leafGreen);
+  }
+  // flowers tucked in among the blades
+  const uint8_t fx[] = {24, 48, 72, 88, 96, 118, 140, 156, 164};
+  const uint8_t fy[] = {53, 51, 52, 54, 51, 53, 52, 54, 51};
+  for (int k = 0; k < 9; k++) cv.fillCircle(fx[k], fy[k], 1, k % 3 == 0 ? UI_GOLD : k % 3 == 1 ? UI_PINK : CYAN_);
+  // two trees and a low bush, canopies swaying opposite each other
+  auto tree = [&](int x, float phase, int size) {
+    float sway = sinf(t * 0.5f + phase) * 2.0f;
+    cv.fillRect(x - 1, 50 - size * 2, 3, size * 2, UI_SAND);
+    cv.fillCircle(x + (int)sway, 48 - size * 2, size, leafGreen);
+    cv.fillCircle(x + (int)sway - size * 0.7f, 50 - size * 2, (int)(size * 0.75f), leafDark);
+    cv.fillCircle(x + (int)sway + size * 0.7f, 50 - size * 2, (int)(size * 0.75f), leafDark);
+  };
+  tree(30, 0.0f, 8);
+  tree(160, 3.1f, 6);
+  float bushSway = sinf(t * 0.5f + 1.6f) * 1.2f;
+  cv.fillCircle(118 + (int)bushSway, 50, 5, leafDark);
+  // a leaf drifting down from the big tree every so often, zigzagging on the way
+  uint32_t lt = millis() % 6000;
+  if (lt < 3600) {
+    float p = lt / 3600.0f;
+    float lx = 30 + sinf(p * 10.0f) * 6.0f, ly = 30 + p * 24;
+    cv.fillCircle((int)lx, (int)ly, 1, shade(UI_GOLD, 1.0f - p * 0.3f));
+  }
+  // a butterfly fluttering a loose, wandering path near the flowers
+  float bfx = 90 + sinf(t * 0.9f) * 40 + cosf(t * 0.5f) * 15;
+  float bfy = 38 + cosf(t * 1.3f) * 8;
+  bool wingUp = (millis() / 150) % 2;
+  uint16_t wingCol = UI_PINK;
+  cv.fillCircle((int)bfx - 2, (int)bfy - (wingUp ? 2 : 0), 2, wingCol);
+  cv.fillCircle((int)bfx + 2, (int)bfy - (wingUp ? 2 : 0), 2, wingCol);
+  // a couple of birds crossing the top edge at different times, wings flapping
+  for (int b = 0; b < 2; b++) {
+    uint32_t period = b ? 9000 : 7000;
+    uint32_t bt = (millis() + b * 3000) % period;
+    if (bt < 2200) {
+      float p = bt / 2200.0f;
+      int bx = (int)(10 + p * 170), by = 8 + b * 10 + (int)(4 * sinf(p * 6.0f));
+      bool up = (millis() / 120) % 2;
+      cv.drawLine(bx - 4, by, bx, by - (up ? 3 : 1), DIM);
+      cv.drawLine(bx, by - (up ? 3 : 1), bx + 4, by, DIM);
+    }
+  }
+  // an animal wandering across the grass every so often -- a different critter each
+  // pass, picked from three simple silhouettes, alternating which direction it's headed
+  uint32_t walkCycle = 11000;
+  uint32_t wt = millis() % walkCycle;
+  if (wt < 5500) {
+    float p = wt / 5500.0f;
+    int pass = millis() / walkCycle;
+    bool rightward = pass % 2;
+    float pp = rightward ? p : 1.0f - p;
+    int ax = (int)(10 + pp * 170), ay = 50;
+    bool step = (millis() / 180) % 2;
+    int which = pass % 3;
+    if (which == 0) {   // round little critter, big ears
+      cv.fillCircle(ax, ay - 3, 3, UI_ORANGE);
+      cv.fillCircle(ax - 2, ay - 8, 2, UI_ORANGE);
+      cv.fillCircle(ax + 2, ay - 8, 2, UI_ORANGE);
+    } else if (which == 1) {   // bird pecking along the ground
+      cv.fillCircle(ax, ay - 3, 3, CYAN_);
+      cv.fillTriangle(ax + 3, ay - 3, ax + 7, ay - (step ? 1 : 3), ax + 3, ay - 1, CYAN_);
+    } else {   // low, long-bodied critter with a tail
+      cv.fillRect(ax - 4, ay - 5, 9, 4, UI_PURPLE);
+      cv.fillCircle(ax + 5, ay - 3, 2, UI_PURPLE);
+      cv.drawLine(ax - 4, ay - 3, ax - 8, ay - 6, UI_PURPLE);
+    }
+    cv.drawFastVLine(ax - 2, ay, step ? 3 : 2, DIM);
+    cv.drawFastVLine(ax + 2, ay, step ? 2 : 3, DIM);
+  }
+}
+// a handful of bubbles rising at their own pace, fading out as they near the top
+void sceneBubbles() {
+  const int N = 6;
+  float t = millis() / 1000.0f;
+  for (int k = 0; k < N; k++) {
+    float cyc = fmodf(t * (0.15f + 0.03f * k) + k * 1.7f, 1.0f);
+    int x = 20 + k * 24, y = (int)(54 - cyc * 50), r = 2 + (k % 3);
+    float fade = cyc > 0.85f ? (1.0f - cyc) / 0.15f : 1.0f;
+    cv.drawCircle(x, y, r, shade(CYAN_, 0.5f * fade));
+  }
+}
+// picks whichever scene is set in Settings -- no more rotation, just a fixed choice
+void idleScene() {
+  switch (idleSceneSel) {
+    case 0: sceneGarden(); break;
+    case 1: sceneConstellation(); break;
+    case 2: sceneSolarSystem(); break;
+    case 3: sceneFireflies(); break;
+    case 4: sceneBubbles(); break;
+  }
+}
+// a live LED-ladder equalizer, shown in place of the clock/weather corner for as long as
+// a track is actually playing -- real levels tapped straight from the decoder (curLevel,
+// above), not a fake animation. A grid of square cells per column, lighting up from the
+// bottom: green for the lower cells, gold near the top, pink/red only at the very peak,
+// with unlit cells left dimly visible so the grid itself always reads as a shape, not just
+// the lit part. There's no real per-column frequency split on this hardware (that would
+// need an FFT this board can't spare the cycles/memory for), so every column follows the
+// same current level -- but each with its own fixed weight and its own smoothing speed, so
+// they don't all move in lockstep. That's enough to read as lively rather than robotic,
+// and -- critically -- it's all driven by the live number, not a scrolling history, so it
+// reacts immediately instead of looking laggy. Works whether or not Wi-Fi/weather are set
+// up, since it takes over the same corner either of those would otherwise use.
+void sceneVisualizer() {
+  const int cols = VIS_BARS, rows = 6;
+  const int cellW = 11, cellH = 6, gapX = 2, gapY = 2, x0 = 14, y0 = 4;
+  // a fixed per-column weight and smoothing rate, so columns react to the same level at
+  // slightly different strengths/speeds instead of all moving as one identical block
+  const float weight[] = {0.7f, 1.0f, 0.85f, 1.15f, 0.9f, 1.2f, 0.75f, 1.05f, 0.95f, 1.1f, 0.8f, 1.0f};
+  const float speed[] = {0.5f, 0.35f, 0.6f, 0.3f, 0.55f, 0.4f, 0.65f, 0.3f, 0.5f, 0.4f, 0.6f, 0.35f};
+  static float colVal[VIS_BARS] = {0};
+  for (int k = 0; k < cols; k++) {
+    float target = curLevel * weight[k];
+    colVal[k] += (target - colVal[k]) * speed[k];   // fast-ish rise and fall, no scrolling
+    int h = constrain((int)colVal[k], 0, 46);
+    int lit = constrain((h * rows) / 46, 0, rows);
+    int cx = x0 + k * (cellW + gapX);
+    for (int r = 0; r < rows; r++) {
+      int cy = y0 + (rows - 1 - r) * (cellH + gapY);   // r = 0 is the bottom row
+      bool on = r < lit;
+      uint16_t col = r >= rows - 1 ? UI_PINK : r >= rows - 2 ? UI_GOLD : LIME;
+      cv.fillRect(cx, cy, cellW, cellH, on ? col : shade(DIM, 0.3f));
+    }
+  }
+}
 void dashboard() {
   cv.fillSprite(BG);
-  cv.drawRoundRect(0, 0, 240, 135, 8, UI_PINK);
-  cv.drawRoundRect(1, 1, 238, 133, 7, UI_PINK);
-  int hour = -1;
-  if (clockSet()) {
-    String t = stamp(h12 ? "%I:%M" : "%H:%M");
-    if (h12 && t[0] == '0') t.remove(0, 1);
-    text(t, 12, 12, WHITE, 4);
-    if (h12) text(stamp("%p"), 16 + t.length() * 24, 33, DIM);
-    text(stamp("%A, %b %d"), 13, 49, UI_PINK);
-    hour = stamp("%H").toInt();
-  } else {
-    text("Hi there!", 12, 18, WHITE, 3);
-    text(syncing ? "Getting the time..." : "Welcome to BreeOS", 13, 49, UI_PINK);
-  }
-
-  // no boxes, no labels -- the icon and the numbers already say what they are
-  bool metric = prefs.getBool("metric", false), rain = false;
+  bool weatherSetUp = prefs.isKey("wname");
+  // a track actually playing takes over the clock/weather corner for a live visualizer,
+  // regardless of whether Wi-Fi/weather are configured -- it reverts the instant playback
+  // stops or pauses
+  bool showViz = mActive && !mPaused;
+  // figure out weather state first so the ambient scene can be drawn before anything
+  // else -- it needs to sit behind the clock/weather/battery text, not over it
+  bool metric = prefs.getBool("metric", false), rain = false, snow = false;
   String j = prefs.isKey("wname") && prefs.getString("wkey", "") == weatherKey(metric) ? prefs.getString("wj", "") : String("");
   time_t when = prefs.getULong("wat", 0);
   bool recent = (fetchedAt && millis() - fetchedAt < 10800000UL) || (clockSet() && when && time(nullptr) - when < 10800);
   int c = j.indexOf("\"current\":{");
-  if (c >= 0 && recent) {
-    int code = jsonNum(j, c, "weather_code");
+  bool haveWeather = c >= 0 && recent;
+  int code = 0;
+  if (haveWeather) {
+    code = jsonNum(j, c, "weather_code");
     rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+    snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
+    if (!showViz) weatherAmbient(code, rain, snow);
+  }
+  if (showViz) {
+    sceneVisualizer();
+  } else if (!haveWeather && !clockSet() && !weatherSetUp) {
+    idleScene();   // nothing configured at all: the rotating gallery behind Sprout and co.
+  }
+  cv.drawRoundRect(0, 0, 240, 135, 8, UI_PINK);
+  cv.drawRoundRect(1, 1, 238, 133, 7, UI_PINK);
+  int hour = -1;
+  if (clockSet()) hour = stamp("%H").toInt();
+  if (!showViz) {
+    if (clockSet()) {
+      String t = stamp(h12 ? "%I:%M" : "%H:%M");
+      if (h12 && t[0] == '0') t.remove(0, 1);
+      text(t, 12, 12, WHITE, 4);
+      if (h12) text(stamp("%p"), 16 + t.length() * 24, 33, DIM);
+      text(stamp("%A, %b %d"), 13, 49, UI_PINK);
+    } else if (syncing) {
+      text("Getting the time...", 13, 24, UI_PINK);
+    }
+  }
+
+  // no boxes, no labels -- the icon and the numbers already say what they are
+  if (!showViz && haveWeather) {
     miniSky(23, 81, code, jsonNum(j, c, "is_day") > 0);
     text(whole(jsonNum(j, c, "temperature_2m")) + (metric ? "C" : "F"), 42, 73, WHITE, 2);
     text(String(sky(code)).substring(0, 16), 14, 98, DIM);
-  } else {
+  } else if (!showViz && weatherSetUp) {
     text("Weather", 14, 74, DIM);
-    text(prefs.isKey("wname") ? "r to update" : "set in menu", 14, 92, WHITE);
+    text("r to update", 14, 92, WHITE);
   }
+  // weather not set up at all: no placeholder text here -- battery/storage below take
+  // the full width instead of leaving this quadrant looking empty/unfinished
 
-  // segmented meters instead of a smooth fill, to match the top-bar battery readout
   int bat = constrain((int)M5Cardputer.Power.getBatteryLevel(), 0, 100);
-  text("Bat " + String(bat) + "%", 128, 69, WHITE);
-  int batSegs = (bat * 10 + 50) / 100;
-  for (int k = 0; k < 10; k++) cv.fillRect(128 + k * 9, 80, 7, 5, k < batSegs ? (batLow ? UI_PINK : LIME) : shade(UI_PINK, 0.15f));
-  text(!sdOk ? String("No SD card") : fileSize(cardFree) + " free", 128, 91, WHITE);
-  int useSegs = (sdOk && cardTotal) ? (int)(10 * (cardTotal - cardFree) / cardTotal) : 0;
-  for (int k = 0; k < 10; k++) cv.fillRect(128 + k * 9, 102, 7, 5, k < useSegs ? UI_PINK : shade(UI_PINK, 0.15f));
+  if (haveWeather || weatherSetUp) {
+    // segmented meters instead of a smooth fill, to match the top-bar battery readout
+    text("Bat " + String(bat) + "%", 128, 69, WHITE);
+    int batSegs = (bat * 10 + 50) / 100;
+    for (int k = 0; k < 10; k++) cv.fillRect(128 + k * 9, 80, 7, 5, k < batSegs ? (batLow ? UI_PINK : LIME) : shade(UI_PINK, 0.15f));
+    text(!sdOk ? String("No SD card") : fileSize(cardFree) + " free", 128, 91, WHITE);
+    int useSegs = (sdOk && cardTotal) ? (int)(10 * (cardTotal - cardFree) / cardTotal) : 0;
+    for (int k = 0; k < 10; k++) cv.fillRect(128 + k * 9, 102, 7, 5, k < useSegs ? UI_PINK : shade(UI_PINK, 0.15f));
+  } else {
+    // no weather configured -- nothing competing for the left side, so battery and
+    // storage take the full card width, bigger text, longer bars
+    text("Battery " + String(bat) + "%", 14, 69, WHITE);
+    int batSegs = (bat * 23 + 50) / 100;
+    for (int k = 0; k < 23; k++) cv.fillRect(14 + k * 9, 80, 7, 5, k < batSegs ? (batLow ? UI_PINK : LIME) : shade(UI_PINK, 0.15f));
+    text(!sdOk ? String("No SD card") : fileSize(cardFree) + " free", 14, 91, WHITE);
+    int useSegs = (sdOk && cardTotal) ? (int)(23 * (cardTotal - cardFree) / cardTotal) : 0;
+    for (int k = 0; k < 23; k++) cv.fillRect(14 + k * 9, 102, 7, 5, k < useSegs ? UI_PINK : shade(UI_PINK, 0.15f));
+  }
 
   bool night = hour >= 22 || (hour >= 0 && hour < 6);
   sprout(197, 33, night, batLow, rain);
@@ -3468,7 +3758,8 @@ void setup() {
   zone = prefs.getInt("zone", 0);
   h12 = prefs.getBool("h12", false);
   batPct = prefs.getBool("batpct", false);
-  arcMenu = prefs.getBool("arcmenu", false);
+  arcMenu = prefs.getBool("arcmenu", true);
+  idleSceneSel = constrain(prefs.getInt("idlescene", 1), 0, IDLE_SCENE_COUNT - 1);
   napMin = prefs.getInt("nap", 10);
   ssid = prefs.getString("ssid", "");
   wpass = prefs.getString("wpass", "");
@@ -3476,6 +3767,7 @@ void setup() {
   tzset();
   M5Cardputer.Display.setRotation(rot);
   M5Cardputer.Display.setBrightness(bright);
+  ensureSpeaker();   // once, right here, so if there's a pop it's at boot, not on first play
   M5Cardputer.Speaker.setVolume(volume);
   cv.setColorDepth(16);
   cv.createSprite(240, 135);
