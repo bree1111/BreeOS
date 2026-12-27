@@ -2602,7 +2602,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.93"
+#define BREE_VERSION "2.4.95"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3479,10 +3479,6 @@ void sceneVisualizer() {
 void dashboard() {
   cv.fillSprite(BG);
   bool weatherSetUp = prefs.isKey("wname");
-  // a track actually playing takes over the clock/weather corner for a live visualizer,
-  // regardless of whether Wi-Fi/weather are configured -- it reverts the instant playback
-  // stops or pauses
-  bool showViz = mActive && !mPaused;
   // figure out weather state first so the ambient scene can be drawn before anything
   // else -- it needs to sit behind the clock/weather/battery text, not over it
   bool metric = prefs.getBool("metric", false), rain = false, snow = false;
@@ -3496,8 +3492,11 @@ void dashboard() {
     code = jsonNum(j, c, "weather_code");
     rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
     snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
-    if (!showViz) weatherAmbient(code, rain, snow);
   }
+  // a track playing takes over the clock digits for a live visualizer -- but weather's
+  // actual readout lives lower in this same column and always stays visible regardless
+  bool showViz = mActive && !mPaused;
+  if (haveWeather && !showViz) weatherAmbient(code, rain, snow);
   if (showViz) {
     sceneVisualizer();
   } else if (!haveWeather && !clockSet() && !weatherSetUp) {
@@ -3519,12 +3518,14 @@ void dashboard() {
     }
   }
 
-  // no boxes, no labels -- the icon and the numbers already say what they are
-  if (!showViz && haveWeather) {
+  // no boxes, no labels -- the icon and the numbers already say what they are. unconditional
+  // on showViz: this readout lives below the visualizer's grid and should never disappear
+  // just because a track is playing
+  if (haveWeather) {
     miniSky(23, 81, code, jsonNum(j, c, "is_day") > 0);
     text(whole(jsonNum(j, c, "temperature_2m")) + (metric ? "C" : "F"), 42, 73, WHITE, 2);
     text(String(sky(code)).substring(0, 16), 14, 98, DIM);
-  } else if (!showViz && weatherSetUp) {
+  } else if (weatherSetUp) {
     text("Weather", 14, 74, DIM);
     text("r to update", 14, 92, WHITE);
   }
