@@ -93,8 +93,16 @@ const int SLEEPS[] = {0, 30, 60, 120, 300};
 // jumps too far near "off" or takes forever to reach 255
 const int BRI_LEVELS[] = {10, 15, 20, 30, 45, 65, 90, 120, 160, 205, 255};
 const int N_BRI = sizeof(BRI_LEVELS) / sizeof(BRI_LEVELS[0]);
-const char* ZONES[] = {"PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0", "EST5EDT,M3.2.0,M11.1.0", "UTC0"};
-const char* ZNAMES[] = {"Pacific", "Mountain", "Central", "Eastern", "UTC"};
+// the 4 US zones (DST-aware) plus a full UTC-12..+14 fixed-offset range, so anyone outside
+// the US has a real option instead of having to fudge one of the US zones (which, on top of
+// usually being the wrong offset, also carries US DST rules they don't want)
+const char* ZONES[] = {"PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0", "EST5EDT,M3.2.0,M11.1.0",
+  "<-12>12", "<-11>11", "<-10>10", "<-9>9", "<-8>8", "<-7>7", "<-6>6", "<-5>5", "<-4>4", "<-3>3", "<-2>2", "<-1>1", "UTC0",
+  "<+1>-1", "<+2>-2", "<+3>-3", "<+4>-4", "<+5>-5", "<+6>-6", "<+7>-7", "<+8>-8", "<+9>-9", "<+10>-10", "<+11>-11", "<+12>-12", "<+13>-13", "<+14>-14"};
+const char* ZNAMES[] = {"Pacific", "Mountain", "Central", "Eastern",
+  "UTC-12", "UTC-11", "UTC-10", "UTC-9", "UTC-8", "UTC-7", "UTC-6", "UTC-5", "UTC-4", "UTC-3", "UTC-2", "UTC-1", "UTC+0",
+  "UTC+1", "UTC+2", "UTC+3", "UTC+4", "UTC+5", "UTC+6", "UTC+7", "UTC+8", "UTC+9", "UTC+10", "UTC+11", "UTC+12", "UTC+13", "UTC+14"};
+const int ZONE_COUNT = sizeof(ZONES) / sizeof(ZONES[0]);
 volatile bool timeOk = false;
 void onTimeSync(struct timeval*) { timeOk = true; }
 bool clockSet() { return timeOk; }
@@ -1719,7 +1727,7 @@ void settings() {
       if (d && sel == 3) { stepVolume(d); M5Cardputer.Speaker.setVolume(volume); }
       if (d && sel == 4) gain = constrain(gain + d, 1, 8);
       if (d && sel == 5) applyTheme(accent = (accent + d + THEME_COUNT) % THEME_COUNT);
-      if (d && sel == 6) zone = (zone + d + 5) % 5;
+      if (d && sel == 6) zone = (zone + d + ZONE_COUNT) % ZONE_COUNT;
       if (d && sel == 7) h12 = !h12;
       if (d && sel == 8) batPct = !batPct;
       if (d && sel == 9) arcMenu = !arcMenu;
@@ -2605,7 +2613,7 @@ void weather() {
 }
 
 // ---------- system dashboard + commands ----------
-#define BREE_VERSION "2.4.96"
+#define BREE_VERSION "2.4.97"
 String sizeText(uint64_t b) {
   if (b >= 1000000000ULL) return String(b / 1e9, 1) + " GB";
   return String((uint32_t)(b / 1000000)) + " MB";
@@ -3759,7 +3767,7 @@ void setup() {
   gain = prefs.getInt("gain", 4);
   accent = constrain(prefs.getInt("theme", 0), 0, THEME_COUNT - 1);
   applyTheme(accent);
-  zone = prefs.getInt("zone", 0);
+  zone = constrain(prefs.getInt("zone", 0), 0, ZONE_COUNT - 1);
   h12 = prefs.getBool("h12", false);
   batPct = prefs.getBool("batpct", false);
   arcMenu = prefs.getBool("arcmenu", true);
